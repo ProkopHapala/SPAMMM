@@ -90,7 +90,10 @@ def _add_common_afm_args(p: argparse.ArgumentParser) -> None:
                    help='FDBM orchestration: gpu (default — device-resident FDBMPipeline: one ctx, '
                         'no host round-trips, one SCF) or legacy (deprecated; host densities, kept '
                         'for debugging/back-compat only)')
-    b.add_argument('--tip-mode',   default='co',         choices=['co', 'gaussian'])
+    b.add_argument('--tip-mode',   default='co',         choices=['co', 'clh', 'brh', 'gaussian'],
+                   help='FDBM tip density. co = O-down CO. clh/brh = halogen-down HCl/HBr '
+                        '(3ob DFTB; --h-min/--h-max stay the CO-equivalent columns and the '
+                        'scan is shifted by the apex-radius offset). gaussian = isotropic blob.')
 
     grid = p.add_argument_group('grid')
     grid.add_argument('--step',        type=float, default=0.1,
@@ -116,6 +119,10 @@ def _add_common_afm_args(p: argparse.ArgumentParser) -> None:
     scan.add_argument('--K-LAT',       type=float, default=0.5,  dest='K_LAT')
     scan.add_argument('--K-RAD',       type=float, default=20.0,   dest='K_RAD')
     scan.add_argument('--bond-length', type=float, default=3.0)
+    scan.add_argument('--tip-bend', default='0,0', dest='tip_bend',
+                      help='Lateral offset of the PP spring rest, "dx,dy" in Å. '
+                           'dpos0=(dx,dy,-L,L): the radial spring still holds the probe on the sphere of radius L. '
+                           '0,0 is the straight tip.')
     scan.add_argument('--scan-margin', type=float, default=2.0)
     scan.add_argument('--osc-dir', default='0,0,1', dest='osc_dir',
                       help='Oscillation direction n for df=-d(F.n)/ds as "x,y,z"; z approach/slices stay unchanged. '
@@ -520,7 +527,26 @@ def cmd_afm(args: argparse.Namespace) -> int:
         print(f'orientPCA long→x  span_xy=({np.ptp(atomPos[:,0]):.3f},{np.ptp(atomPos[:,1]):.3f})'
               f'  zspan={np.ptp(atomPos[:,2]):.3e}Å')
 
+    tip = str(getattr(args, 'tip_mode', 'co')).lower()
+    model = getattr(args, 'model', 'fdbm')
+    if model == 'fdbm' and tip in afm_utils.HX_TIP_SPEC:
+        dh = afm_utils.tip_height_offset(tip)
+        r_co = afm_utils.TIP_APEX_RVDW['co']
+        print(f'tip {tip}: --h-min/--h-max stay the CO-equivalent columns; '
+              f'scanning +{dh:.3f} Å higher '
+              f'(RvdW {afm_utils.TIP_APEX_RVDW[tip] - r_co:.3f} + '
+              f'inversion residual {afm_utils.TIP_DH_EXTRA[tip]:.2f})', flush=True)
+        args.h_min = float(args.h_min) + dh
+        args.h_max = float(args.h_max) + dh
+        args.height = float(args.height) + dh
+
     z_vac = float(args.z_extra) if args.z_extra is not None else 6.0
+    if model == 'fdbm' and tip in afm_utils.HX_TIP_SPEC:
+        need_z = float(args.h_max) + float(args.amp) + 0.4
+        if z_vac + 1e-9 < need_z:
+            print(f'z_vac {z_vac:.2f} → {need_z:.2f} Å '
+                  f'(density grid must cover the shifted window plus amplitude)', flush=True)
+            z_vac = need_z
     grid_spec, origin, ngrid, step = afm_utils.make_fdbm_grid_com_zsym(
         atomPos, args.step, args.margin, z_vac=z_vac)
     nx, ny, nz = [int(x) for x in ngrid]
@@ -570,6 +596,7 @@ def cmd_afm(args: argparse.Namespace) -> int:
             df_cmap=args.df_cmap, cmap=args.cmap, stage_height=args.height,
             use_fast_s3=use_fast,
             osc_dir=osc_dir, base_pos=base_pos,
+            bend=_parse_vec3(getattr(args, 'tip_bend', '0,0') + ',0', default=(0., 0., 0.))[:2],
         )
 
     if getattr(args, 'pipeline', 'legacy') == 'gpu':
@@ -588,7 +615,8 @@ def cmd_afm(args: argparse.Namespace) -> int:
             K_LAT_Nm=args.K_LAT, K_RAD=args.K_RAD, bond_length=args.bond_length,
             scan_margin=args.scan_margin, plots=plot_diag,
             df_cmap=args.df_cmap, cmap=args.cmap, stage_height=args.height,
-            osc_dir=osc_dir, base_pos=base_pos))
+            osc_dir=osc_dir, base_pos=base_pos,
+            bend=_parse_vec3(getattr(args, 'tip_bend', '0,0') + ',0', default=(0., 0., 0.))[:2]))
     else:
         print('pipeline=legacy → DEPRECATED staged host-density path (debug/back-compat only; '
               'default is --pipeline gpu = device-resident FDBMPipeline)')

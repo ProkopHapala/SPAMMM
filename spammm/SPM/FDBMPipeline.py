@@ -164,9 +164,9 @@ class FDBMPipeline:
     # ── tip ─────────────────────────────────────────────────────────────────
 
     def tip_raw(self, tip_mode, step, margin, basis='3ob-3-1', backend='dftb', output_dir=None, target_shape=None):
-        """Raw (unpadded) tip densities. 'co' cached (shape-independent); other modes
-        are built at target_shape (e.g. gaussian) → device upload, no pad/roll."""
-        if tip_mode != 'co':
+        """Raw (unpadded) tip densities. DFTB diatomics (co/clh/brh) are cached and
+        shape-independent; gaussian is built at target_shape (device upload, no pad/roll)."""
+        if tip_mode not in ('co', 'clh', 'brh'):
             return afm_utils.get_tip_densities(tip_mode, target_shape, step, margin=margin,
                                              basis=basis, output_dir=output_dir,
                                              backend=backend, pad_mode='none')
@@ -323,6 +323,13 @@ Hamiltonian = DFTB {{
             'diff'  stock ρ_diff = project(dm_scf − dm_na)   → fft._xyz_rho_diff (ES)
             'prol'  prolonged ρ_scf = project(dm_scf)         → fft._xyz_rho_scf  (Pauli)
             'stock' stock ρ_scf    = project(dm_scf)          → pipeline buffer   (Pauli, 'both' mode)
+        nmax_atom: per-task-block atom-slot capacity (atoms overlapping an 8³
+            voxel block), NOT an atom count — default 64 everywhere. The value is
+            propagated to both task building AND the projection kernel stride;
+            they must match or ρ is silently corrupted (2026-11-02 bug — kernel
+            used to read a hardcoded 64 vs built stride; now stride-asserted in
+            project_density_dense). Raise only if a dense cluster raises
+            "block has N atoms > nMaxAtom".
         Returns dict of device arrays {key: cl_array}.
         """
         a = self.ensure_afm()
@@ -341,18 +348,18 @@ Hamiltonian = DFTB {{
         if 'diff' in variants:
             dm_na, _, _ = dg.build_na_dm_diagonal(prep['geo'], basis_ang, atoms_stock, norb, off)
             dm_diff = dm32 - np.asarray(dm_na, dtype=np.float32)          # B3 folded inside projector
-            proj_stock.project_density_dense(dm_diff, norb, off, atoms_stock, grid_spec, out_cl=fft._xyz_rho_diff.data, tasks_dev=tdev_stock)
+            proj_stock.project_density_dense(dm_diff, norb, off, atoms_stock, grid_spec, nMaxAtom=nmax_atom, out_cl=fft._xyz_rho_diff.data, tasks_dev=tdev_stock)
             out['diff'] = fft._xyz_rho_diff
         if 'stock' in variants:
             buf = self._rho_stock_buf(grid_spec['ngrid'])
-            proj_stock.project_density_dense(dm32, norb, off, atoms_stock, grid_spec, out_cl=buf.data, tasks_dev=tdev_stock)
+            proj_stock.project_density_dense(dm32, norb, off, atoms_stock, grid_spec, nMaxAtom=nmax_atom, out_cl=buf.data, tasks_dev=tdev_stock)
             out['stock'] = buf
         if 'prol' in variants:
             basis_prol = self.species_ang(prep['basis_hsd_path'], 'prol')
             proj_prol = self.ensure_projector(('prol', bkey), basis_prol, max_shells=ms)
             atoms_prol = self._atoms_dict(prep['dftb_data'], basis_prol)   # prolonged cutoffs → own task list
             tdev_prol = proj_prol.build_tasks_dev(atoms_prol, grid_spec, nMaxAtom=nmax_atom)
-            proj_prol.project_density_dense(dm32, norb, off, atoms_prol, grid_spec, out_cl=fft._xyz_rho_scf.data, tasks_dev=tdev_prol)
+            proj_prol.project_density_dense(dm32, norb, off, atoms_prol, grid_spec, nMaxAtom=nmax_atom, out_cl=fft._xyz_rho_scf.data, tasks_dev=tdev_prol)
             out['prol'] = fft._xyz_rho_scf
 
         if charge_check and 'diff' in out:
@@ -462,7 +469,7 @@ Hamiltonian = DFTB {{
                       plots=None, df_cmap='gray', cmap='seismic', outdir=None,
                       osc_dir=(0., 0., 1.), base_pos=(0., 0., 0.), need_ediss=True,
                       A_pauli=None, beta_pauli=None, stage_fields=None, tip_info=None,
-                      stage_height=4.2, margin=4.0):
+                      stage_height=4.2, margin=4.0, bend=(0.0, 0.0)):
         """Stage-4 scan + postprocess — replicates run_fdbm_pp_from_density's scan block.
 
         The force-field image must already be set up on the device via fields()
@@ -501,9 +508,14 @@ Hamiltonian = DFTB {{
               f"osc_n=({osc_n[0]:.3f},{osc_n[1]:.3f},{osc_n[2]:.3f})")
 
         a = self.ensure_afm()
+        bend = (float(bend[0]), float(bend[1]))
+        dpos0 = (bend[0], bend[1], -float(bond_length), float(bond_length))
+        print(f"  dpos0=({dpos0[0]:+.3f},{dpos0[1]:+.3f},{dpos0[2]:+.3f},{dpos0[3]:.3f})  "
+              f"sphere radius L=dpos0.w")
         FEs_full, tip_disp_full = a.scan_fdbm(
             scan_xs_full, scan_ys_full, h_scan, mol_z=mol_z,
             K_LAT=K_LAT, K_RAD=float(K_RAD), bond_length=float(bond_length),
+            dpos0=dpos0,
             ppm_mode=True, use_fire=True, osc_dir=osc_dir, base_pos=base_pos)
         a.queue.finish()
         FEs_bwd_full = None
@@ -511,6 +523,7 @@ Hamiltonian = DFTB {{
             FEs_bwd_full, _ = a.scan_fdbm(
                 scan_xs_full, scan_ys_full, h_scan, mol_z=mol_z,
                 K_LAT=K_LAT, K_RAD=float(K_RAD), bond_length=float(bond_length),
+                dpos0=dpos0,
                 ppm_mode=True, use_fire=True, osc_dir=osc_dir, base_pos=base_pos, reverse=True)
             a.queue.finish()
 
@@ -582,8 +595,8 @@ Hamiltonian = DFTB {{
             h_min=3.7, h_max=4.7, h_step=0.1, amp=1.0, amp_align=True,
             K_LAT_Nm=0.5, K_RAD=20.0, bond_length=3.0, scan_margin=2.0,
             plots=None, df_cmap='gray', cmap='seismic', stage_height=4.2,
-            C6_CO=30.0, osc_dir=(0., 0., 1.), base_pos=(0., 0., 0.),
-            need_ediss=True, dm_in=None):
+            C6_CO=30.0,             osc_dir=(0., 0., 1.), base_pos=(0., 0., 0.),
+            need_ediss=True, dm_in=None, bend=(0.0, 0.0)):
         """Full device-resident FDBM: one SCF → device densities → fields+scan per variant.
 
         projection: 'stock' | 'prolonged' | 'both' — returns {variant: ScanResult}.
@@ -636,7 +649,8 @@ Hamiltonian = DFTB {{
                 plots=plots, df_cmap=df_cmap, cmap=cmap, outdir=outdir,
                 osc_dir=osc_dir, base_pos=base_pos, need_ediss=need_ediss,
                 A_pauli=A_pauli, beta_pauli=beta_pauli, stage_fields=stage_fields,
-                tip_info=tip_info, stage_height=stage_height, margin=margin)
+                tip_info=tip_info, stage_height=stage_height, margin=margin,
+                bend=bend)
             res.stage_path = stage_path
             results[variant] = res
         return results

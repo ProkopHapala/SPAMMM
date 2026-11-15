@@ -3532,7 +3532,8 @@ def run_fdbm_pp_from_density(tag, rho_scf, atomPos, atomTypes, origin, step, ngr
                              K_LAT_Nm=0.5, K_RAD=20.0, bond_length=3.0, scan_margin=2.0,
                              plots=None, df_cmap='gray', cmap='seismic', stage_height=4.2,
                              use_fast_s3=True, C6_CO=30.0,
-                             osc_dir=(0., 0., 1.), base_pos=(0., 0., 0.)):
+                             osc_dir=(0., 0., 1.), base_pos=(0., 0., 0.),
+                             bend=(0.0, 0.0), need_ediss=True):
     """Shared CLI/GUI FDBM Stage3–4 from precomputed ρ (FAST_S3 by default).
 
     Product path (default ``use_fast_s3=True``): ``stage3_fdbm_fields_fast`` + FIRE ``scan_fdbm``
@@ -3654,22 +3655,28 @@ def run_fdbm_pp_from_density(tag, rho_scf, atomPos, atomTypes, origin, step, ngr
 
     if not reuse_grid:
         afmulator.setup_fdbm_grid(F_total, origin, step)
+    bend = (float(bend[0]), float(bend[1]))
+    dpos0 = (bend[0], bend[1], -float(bond_length), float(bond_length))
+    print(f"  dpos0=({dpos0[0]:+.3f},{dpos0[1]:+.3f},{dpos0[2]:+.3f},{dpos0[3]:.3f})  sphere radius L=dpos0.w")
     FEs_full, tip_disp_full = afmulator.scan_fdbm(
         scan_xs_full, scan_ys_full, h_scan, mol_z=mol_z,
         K_LAT=K_LAT, K_RAD=float(K_RAD), bond_length=float(bond_length),
+        dpos0=dpos0,
         ppm_mode=True, use_fire=True,
         osc_dir=osc_dir, base_pos=base_pos,
     )
     afmulator.queue.finish()
-    # Backward stroke (z ascending) for dissipation computation
-    FEs_bwd_full, _ = afmulator.scan_fdbm(
-        scan_xs_full, scan_ys_full, h_scan, mol_z=mol_z,
-        K_LAT=K_LAT, K_RAD=float(K_RAD), bond_length=float(bond_length),
-        ppm_mode=True, use_fire=True,
-        osc_dir=osc_dir, base_pos=base_pos,
-        reverse=True,
-    )
-    afmulator.queue.finish()
+    FEs_bwd_full = None
+    if need_ediss:
+        FEs_bwd_full, _ = afmulator.scan_fdbm(
+            scan_xs_full, scan_ys_full, h_scan, mol_z=mol_z,
+            K_LAT=K_LAT, K_RAD=float(K_RAD), bond_length=float(bond_length),
+            dpos0=dpos0,
+            ppm_mode=True, use_fire=True,
+            osc_dir=osc_dir, base_pos=base_pos,
+            reverse=True,
+        )
+        afmulator.queue.finish()
     spacing = (float(scan_xs_full[1] - scan_xs_full[0]), float(scan_ys_full[1] - scan_ys_full[0]), float(h_scan[1] - h_scan[0]))
     df_full = afm.compute_df_amp_dir(FEs_full, spacing, osc_dir=osc_n, amp=float(amp))
     idx_df = [int(np.argmin(np.abs(h_scan - h))) for h in h_df]
@@ -3691,8 +3698,11 @@ def run_fdbm_pp_from_density(tag, rho_scf, atomPos, atomTypes, origin, step, ngr
                      x_ext=x_ext, y_ext=y_ext, save_dir=outdir, cmap=cmap)
     # Energy dissipation from forward/backward hysteresis
     ih = len(heights) // 2
-    E_diss_full = afm.compute_dissipation(FEs_full, FEs_bwd_full, h_scan, h_df, amp=float(amp), osc_dir=osc_n)
-    E_diss = E_diss_full[sx, sy]
+    if FEs_bwd_full is None:
+        E_diss = np.zeros((len(scan_xs), len(scan_ys), len(h_df)), dtype=np.float32)
+    else:
+        E_diss_full = afm.compute_dissipation(FEs_full, FEs_bwd_full, h_scan, h_df, amp=float(amp), osc_dir=osc_n)
+        E_diss = E_diss_full[sx, sy]
     if 'ediss' in plots:
         plot_grid_Fz(E_diss, heights, f'E_diss {tag} A={A:.2f} β={beta:.3f} amp={amp:.2f}', f'Ediss_{tag}.png',
                      x_ext=x_ext, y_ext=y_ext, save_dir=outdir, cmap='hot', symmetric=False)
@@ -7322,6 +7332,117 @@ def _pad_and_roll_co_tip_pair(tip_tot, tip_del, target_shape):
     return tot, dele
 
 
+# Apex van der Waals radii from ElementTypes.dat (the atom that points at the sample).
+# TIP_DH_EXTRA is the residual, measured on the Svec set_3 molecule (2026-10-31), that
+# RvdW alone did not cover: Cl still inverted ~0.2 Å late and Br ~0.3 Å late versus CO.
+# tip_height_offset is what `run_spm.py afm` adds to --h-min/--h-max for those tips.
+TIP_APEX_RVDW = {'co': 1.7500, 'clh': 1.9735, 'brh': 2.0000}
+TIP_DH_EXTRA = {'co': 0.0, 'clh': 0.20, 'brh': 0.30}
+# Halogen-down diatomics. Bonds are experimental gas-phase H–X. q_val is the 3ob
+# valence count (H 1 + halogen 7), not the nuclear charge. mio-1-1 has no Cl/Br SKFs,
+# so these tips are always 3ob-3-1 even when the sample basis is mio.
+HX_TIP_SPEC = {
+    'clh': {'Z': 17, 'bond': 1.2746, 'q_val': 8.0, 'elem': 'Cl'},
+    'brh': {'Z': 35, 'bond': 1.4144, 'q_val': 8.0, 'elem': 'Br'},
+}
+
+
+def tip_height_offset(tip_mode):
+    """Å added to a CO probe-height window so this tip inverts in the same column.
+
+    Zero for ``co`` and ``gaussian``. ClH/BrH = (RvdW_apex − RvdW_O) + the residual
+    in ``TIP_DH_EXTRA``. Pauli A,β and C6 stay the CO calibration; only the apex
+    density and this height change.
+    """
+    t = str(tip_mode).lower()
+    if t in ('co', 'gaussian'):
+        return 0.0
+    if t not in TIP_APEX_RVDW:
+        raise ValueError(f"no height offset for tip_mode={tip_mode!r}")
+    return (TIP_APEX_RVDW[t] - TIP_APEX_RVDW['co']) + float(TIP_DH_EXTRA.get(t, 0.0))
+
+
+def _hx_tip_cache_dir(tip_mode, step, margin):
+    spec = HX_TIP_SPEC[tip_mode]
+    tag = f"v1_step{float(step):.4f}_m{float(margin):.2f}_b{spec['bond']:.4f}"
+    return os.path.join(os.path.expanduser('~'), '.cache', 'firecore', 'hx_tips', tip_mode, tag)
+
+
+def _hx_tip_geometry(spec, step, margin):
+    """Halogen on a voxel, H along +z (away from the sample after the peak roll)."""
+    bond = float(spec['bond'])
+    step = float(step)
+    pos = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, bond]], dtype=np.float64)
+    lo = pos.min(0) - float(margin)
+    hi = pos.max(0) + float(margin)
+    ijk_apex = np.round(-lo / step).astype(np.int32)
+    origin = -ijk_apex.astype(np.float64) * step
+    ngrid = np.ceil((hi - origin) / step).astype(np.int32) + 1
+    if np.any(ijk_apex < 0) or np.any(ijk_apex >= ngrid):
+        raise RuntimeError(f"apex voxel {ijk_apex} outside ngrid {ngrid}")
+    return pos, origin, ngrid, ijk_apex
+
+
+def _hx_tip_densities(tip_mode, target_shape, step, margin=4.0, output_dir=None,
+                      force_recompute=False, pad_mode='cpu'):
+    """3ob DFTB total ρ and Δρ for a halogen-down HX tip. Peak is the halogen."""
+    spec = HX_TIP_SPEC[tip_mode]
+    step = float(step)
+    cache = _hx_tip_cache_dir(tip_mode, step, margin)
+    tot_path = os.path.join(cache, 'rho_total.npy')
+    del_path = os.path.join(cache, 'rho_delta.npy')
+    if (not force_recompute) and os.path.isfile(tot_path) and os.path.isfile(del_path):
+        print(f"  Loading cached {tip_mode} tip ({cache})...")
+        rho_tot = np.load(tot_path)
+        rho_del = np.load(del_path)
+    else:
+        from spammm.config_utils import get_dftb_basis_path
+        basis_hsd = get_dftb_basis_path('3ob-3-1')
+        if not basis_hsd:
+            raise RuntimeError("3ob-3-1 basis HSD not found; ClH/BrH tips cannot use mio-1-1")
+        pos, origin, ngrid, ijk_apex = _hx_tip_geometry(spec, step, margin)
+        types = np.array([int(spec['Z']), 1], dtype=np.int32)
+        grid_spec = {
+            'origin': origin.astype(np.float32),
+            'dA': np.array([step, 0.0, 0.0], dtype=np.float32),
+            'dB': np.array([0.0, step, 0.0], dtype=np.float32),
+            'dC': np.array([0.0, 0.0, step], dtype=np.float32),
+            'ngrid': ngrid,
+        }
+        work = output_dir or os.path.join(cache, 'dftb_work')
+        os.makedirs(work, exist_ok=True)
+        print(f"  Computing {tip_mode} tip on 3ob-3-1 "
+              f"({spec['elem']} at z=0, H at z=+{spec['bond']:.4f} Å, grid={tuple(int(v) for v in ngrid)})...")
+        res = get_density_from_dftb_dense(
+            pos, types, basis_hsd, work, grid_spec=grid_spec, step=step, margin=margin,
+            z_extra=0.0, verbosity=0, need_ves=False)
+        rho_tot = np.asarray(res['rho_scf'], dtype=np.float32)
+        rho_del = np.asarray(res['rho_scf'] - res['rho_na'], dtype=np.float32)
+        q_tot = float(rho_tot.sum() * step ** 3)
+        q_del = float(rho_del.sum() * step ** 3)
+        peak = np.unravel_index(int(np.argmax(rho_tot)), rho_tot.shape)
+        print(f"  {tip_mode} q_scf={q_tot:.3f} (valence {spec['q_val']:.0f})  "
+              f"q_Δρ={q_del:+.4f}  peak={peak}  apex={tuple(int(v) for v in ijk_apex)}")
+        if abs(q_tot - spec['q_val']) > 1.5:
+            raise RuntimeError(
+                f"{tip_mode}: integrated density {q_tot:.3f} e is not the 3ob valence "
+                f"count {spec['q_val']:.0f}")
+        if any(abs(int(peak[i]) - int(ijk_apex[i])) > 1 for i in range(3)):
+            raise RuntimeError(f"{tip_mode}: density peak {peak} is not on the halogen voxel {tuple(ijk_apex)}")
+        os.makedirs(cache, exist_ok=True)
+        np.save(tot_path, rho_tot)
+        np.save(del_path, rho_del)
+
+    if pad_mode == 'none':
+        return rho_tot.astype(np.float32), rho_del.astype(np.float32)
+    rho_total = _pad_and_roll_co_tip(rho_tot, target_shape)
+    rho_delta = _pad_and_roll_co_tip(rho_del, target_shape)
+    peak = np.unravel_index(int(np.argmax(np.abs(rho_total))), rho_total.shape)
+    if peak != (0, 0, 0):
+        print(f"  WARNING: {tip_mode} tip peak not at (0,0,0) after roll: {peak}")
+    return rho_total.astype(np.float32), rho_delta.astype(np.float32)
+
+
 def get_tip_densities(tip_mode, target_shape, step, margin=4.0, sigma=0.7,
                       basis='mio-1-1', output_dir=None, co_tip_dir=None,
                       fdata_dir=None, fdata_basis=None, backend='dftb',
@@ -7331,10 +7452,15 @@ def get_tip_densities(tip_mode, target_shape, step, margin=4.0, sigma=0.7,
     tip_mode:
       'gaussian' — isotropic Gaussian at (0,0,0) (fast; ES uses same as Pauli)
       'co'       — real CO tip density (O at (0,0,0) after roll, C along +z)
+      'clh'      — HCl, Cl down (3ob DFTB total ρ + Δρ; H along +z)
+      'brh'      — HBr, Br down (same). mio-1-1 cannot build these.
+
+    Both channels of one tip come from that tip. Pauli uses total ρ, electrostatics
+    use Δρ. A, β and the CO dispersion scalar are not part of the density.
 
     pad_mode:
       'cpu'  — pad+roll on host to target_shape (legacy)
-      'none' — return raw CO arrays (possibly smaller); caller pads on GPU (fast S3)
+      'none' — return raw arrays (possibly smaller); caller pads on GPU (fast S3)
 
     Returns (rho_tip_total, rho_tip_delta) as float32.
     """
@@ -7347,8 +7473,13 @@ def get_tip_densities(tip_mode, target_shape, step, margin=4.0, sigma=0.7,
         print(f"  Tip mode=gaussian  sigma={sigma}  shape={rho_total.shape}  peak@{(0,0,0)}  q≈{rho_total.sum()*step**3:.3f}")
         return rho_total, rho_delta
 
+    if tip_mode in HX_TIP_SPEC:
+        return _hx_tip_densities(tip_mode, target_shape, step, margin=margin,
+                                 output_dir=output_dir, force_recompute=force_recompute,
+                                 pad_mode=pad_mode)
+
     if tip_mode != 'co':
-        raise ValueError(f"Unknown tip_mode={tip_mode!r}; use 'gaussian' or 'co'")
+        raise ValueError(f"Unknown tip_mode={tip_mode!r}; use 'gaussian', 'co', 'clh', or 'brh'")
 
     if fdata_dir is None:
         fdata_dir = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'tests', 'pyFireball', 'Fdata'))

@@ -597,12 +597,15 @@ def write_dftb_input_sp(enames, xyz_path, out_path, sk_prefix, scctol=1e-7, maxs
     _write_dftb_input_base(enames, xyz_path, out_path, sk_prefix, scctol, maxscc, analysis_block="", filling_temp=filling_temp, scc=scc)
 
 
-def write_dftb_input_relax(enames, xyz_path, out_path, sk_prefix, scctol=1e-7, maxscc=400, max_steps=1000, grad_elem=1e-4, fixed_atoms=None, filling_temp=None, mixer_param=None):
+def write_dftb_input_relax(enames, xyz_path, out_path, sk_prefix, scctol=1e-7, maxscc=400, max_steps=1000, grad_elem=1e-4, fixed_atoms=None, filling_temp=None, mixer_param=None, cart_constraints=None):
     """Write gas-phase DFTB+ geometry optimization input (same Hamiltonian as SP, no D3).
 
     fixed_atoms: 0-based indices held fixed via MovedAtoms exclusion. filling_temp: Fermi T [K].
     mixer_param: Broyden mixing parameter (e.g. 0.05-0.2) — rescues SCC oscillations on
-    near-open-shell systems (pentagon defects, odd pi counts)."""
+    near-open-shell systems (pentagon defects, odd pi counts).
+    cart_constraints: [(idxs_0based, (vx,vy,vz))] directional constraints — atom may
+    NOT move along v (e.g. (0,0,1) locks z => planar xy relax). Only parsed by the
+    deprecated LBFGS driver (see makeDFTBjob_pbc), so it replaces GeometryOptimization."""
     if not sk_prefix.endswith('/'):
         sk_prefix = sk_prefix + '/'
     species = sorted(set(enames))
@@ -615,17 +618,32 @@ def write_dftb_input_relax(enames, xyz_path, out_path, sk_prefix, scctol=1e-7, m
         moved_str = ' '.join(str(i + 1) for i in moved) if moved else '1:-1'
     else:
         moved_str = '1:-1'
-    hsd = f"""Geometry = xyzFormat {{
-  <<< "{os.path.basename(xyz_path)}"
+    if cart_constraints:
+        cons_lines = ''.join(f'    {i + 1} {v[0]:.6f} {v[1]:.6f} {v[2]:.6f}\n'
+                             for idxs, v in cart_constraints for i in idxs)
+        driver_str = f"""Driver = LBFGS {{
+  Memory = 20
+  MovedAtoms = {moved_str}
+  MaxSteps = {max_steps}
+  MaxForceComponent = {grad_elem}
+  OutputPrefix = "geom.out"
+  Constraints = {{
+{cons_lines}  }}
 }}
-Driver = GeometryOptimization {{
+"""
+    else:
+        driver_str = f"""Driver = GeometryOptimization {{
   Optimizer = LBFGS {{ Memory = 20 }}
   MovedAtoms = {moved_str}
   MaxSteps = {max_steps}
   OutputPrefix = "geom.out"
   Convergence {{ GradElem = {grad_elem} }}
 }}
-Hamiltonian = DFTB {{
+"""
+    hsd = f"""Geometry = xyzFormat {{
+  <<< "{os.path.basename(xyz_path)}"
+}}
+{driver_str}Hamiltonian = DFTB {{
   SCC = Yes
   SlaterKosterFiles = Type2FileNames {{
     Prefix = "{sk_prefix}"

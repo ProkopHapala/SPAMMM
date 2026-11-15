@@ -149,7 +149,7 @@ _LAT_SPIN_SPEC = [  # (label, key, min, max, step, decimals)
     ('E_ref', 'E_ref', -0.3, 0.3, 0.0005, 4),
     ('W_a meV', 'W_a_meV', 0.0, 150.0, 0.5, 2),
     ('W_b meV', 'W_b_meV', 0.0, 150.0, 0.5, 2),
-    ('W_ab meV', 'W_ab_meV', 0.0, 150.0, 0.5, 2),
+    ('W_ab meV', 'W_ab_meV', -150.0, 150.0, 0.5, 2),  # negative = attractive diagonal (Ruslan quadrupole model)
     ('px', 'px', -5.0, 5.0, 0.05, 3),
     ('py', 'py', -5.0, 5.0, 0.05, 3),
     ('pz', 'pz', -5.0, 5.0, 0.05, 3),
@@ -163,7 +163,7 @@ _LAT_SPIN_SPEC = [  # (label, key, min, max, step, decimals)
     ('zV0', 'zV0', -5.0, 5.0, 0.1, 2),
     ('Temp', 'Temp', 0.1, 100.0, 0.5, 2),
     ('GammaT', 'GammaT', 1e-4, 1.0, 0.01, 4),
-    ('decay', 'decay', 0.05, 2.0, 0.05, 3),
+    ('decay', 'decay', 0.01, 2.0, 0.05, 3),
     ('npix', 'npix', 17, 257, 16, 0),
     ('ref R px', 'ring_ref_px', 0.0, 120.0, 1.0, 1),
     ('cut_Vmin', 'cut_Vmin', 0.5, 3.0, 0.005, 3),
@@ -260,6 +260,8 @@ def _build_lattice_ui(window, layout):
     window.lat_status.setWordWrap(True)
     window.lat_status.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
     lay.addWidget(window.lat_status)
+
+    _build_guide_ui(window, lay)
 
     sec.setContent(host)
     layout.addWidget(sec)
@@ -374,6 +376,10 @@ def _lat_params_to_widgets(window, p):
     for key, chk in (('occupied_env_energy', window.lat_occ_chk), ('bMirror', window.lat_bMirror_chk), ('bRamp', window.lat_bRamp_chk)):
         if key in p:
             chk.setChecked(bool(p[key]))
+    if getattr(window, 'lat_guide_spins', None) is not None:
+        # seed defaults when preset has no 'guide' section: V0 from the measured
+        # sqrt-law vertex (xv_radii_true_rim), b>0 for the linear-in-V opening
+        _guide_params_to_widgets(window, p.get('guide') or dict(V0=1.51, a=2.0, b=0.3, q=1.0, theta_deg=0., dV0=[0.] * 4, dVe=[0.] * 3))
 
 
 def _lat_preset_dir():
@@ -404,6 +410,10 @@ def lat_save_json(window):
         return
     try:
         p = {k: v for k, v in _lat_params(window).items() if not k.startswith('_')}
+        if getattr(window, 'lat_guide_spins', None) is not None:
+            gd = _guide_params(window)
+            gd['theta_deg'] = float(np.degrees(gd.pop('theta')))
+            p['guide'] = gd
         with open(path, 'w') as f:
             json.dump(p, f, indent=2)
         _lat_status(window, f'Saved {os.path.basename(path)}')
@@ -999,3 +1009,187 @@ def _show_xy_with_cut(window, xy, spos, params):
     ax.set_title('XY + cut line'); ax.set_xlabel('x'); ax.set_ylabel('y')
     fig.tight_layout()
     show_in_plot_window(window, fig, title='ChargeRings cut on XY', attr='_cr_cut_window')
+
+
+# ===========================================================================
+# Guide fit (ring curves) — Stage A of GUIDELINE_FIT_DESIGN.md.
+# Parametric analytic ring guides (pme_lattice.guide_*) overlaid on the
+# ALREADY-ALIGNED experimental xV cuts (model.sample_experiment_cuts) and xy
+# map. Ring centers come from the fitted lattice geometry (model.basis +
+# replicas) — only shape (V0,a,b,q,theta), per-site vertex offsets and env
+# copies are tuned by hand. Pure numpy redraw — no GPU.
+# ===========================================================================
+_GUIDE_SPIN_SPEC = [  # (label, key, min, max, step, decimals)
+    ('V0', 'g_V0', 0.0, 3.0, 0.005, 3),
+    ('a A2/V', 'g_a', 0.0, 500.0, 0.5, 2),
+    ('b A2/V2', 'g_b', 0.0, 100.0, 0.05, 3),
+    ('q', 'g_q', 0.1, 5.0, 0.02, 2),
+    ('th deg', 'g_theta', -90.0, 90.0, 1.0, 1),
+    ('dV s0', 'g_dV0_0', -1.0, 1.0, 0.005, 3),
+    ('dV s1', 'g_dV0_1', -1.0, 1.0, 0.005, 3),
+    ('dV s2', 'g_dV0_2', -1.0, 1.0, 0.005, 3),
+    ('dV s3', 'g_dV0_3', -1.0, 1.0, 0.005, 3),
+    ('env dV1', 'g_dVe_0', -1.0, 1.0, 0.005, 3),
+    ('env dV2', 'g_dVe_1', -1.0, 1.0, 0.005, 3),
+    ('env dV3', 'g_dVe_2', -1.0, 1.0, 0.005, 3),
+]
+_GUIDE_SITE_COLS = ['lime', 'cyan', 'magenta', 'yellow', 'w', 'orange', 'r', 'b']
+
+
+def _build_guide_ui(window, lay):
+    g = AutoGridPlacer(cols=4)
+    g.add(QtWidgets.QLabel('<b>Guide fit</b>'))
+    window.lat_guide_chk = QtWidgets.QCheckBox('guides on')
+    window.lat_guide_chk.setChecked(True)
+    window.lat_guide_chk.stateChanged.connect(lambda *a: lat_run_guides(window))
+    g.add(window.lat_guide_chk)
+    window.lat_guide_btn = QtWidgets.QPushButton('Guides')
+    window.lat_guide_btn.setToolTip('experimental xV cuts + xy map with guide-ring overlay')
+    window.lat_guide_btn.clicked.connect(lambda: lat_run_guides(window))
+    g.add(window.lat_guide_btn)
+    lay.addLayout(g.layout())
+    host = QtWidgets.QWidget()
+    gs = AutoGridPlacer(cols=4)
+    window.lat_guide_spins = {}
+    for label, key, lo, hi, step, dec in _GUIDE_SPIN_SPEC:
+        sp = QtWidgets.QDoubleSpinBox(); sp.setRange(lo, hi); sp.setSingleStep(step); sp.setDecimals(dec)
+        sp.setMaximumWidth(SPIN_MAX_WIDTH)
+        sp.valueChanged.connect(lambda *a: lat_run_guides(window))
+        window.lat_guide_spins[key] = sp
+        gs.add_pair(label, sp)
+    host.setLayout(gs.layout())
+    lay.addWidget(host)
+    window._lat_guide_dlg = None
+    window._lat_guide_art = None
+
+
+def _guide_params(window):
+    """Guide param dict from widgets (seeded defaults if untouched)."""
+    sp = window.lat_guide_spins
+    return dict(V0=sp['g_V0'].value(), a=sp['g_a'].value(), b=sp['g_b'].value(),
+                q=sp['g_q'].value(), theta=np.radians(sp['g_theta'].value()),
+                dV0=[sp[f'g_dV0_{k}'].value() for k in range(4)],
+                dVe=[sp[f'g_dVe_{k}'].value() for k in range(3)])
+
+
+def _guide_params_to_widgets(window, gd):
+    if not gd:
+        return
+    sp = window.lat_guide_spins
+    for key, val in (('g_V0', gd.get('V0')), ('g_a', gd.get('a')), ('g_b', gd.get('b')),
+                     ('g_q', gd.get('q')), ('g_theta', gd.get('theta_deg'))):
+        if val is not None:
+            sp[key].setValue(float(val))
+    for k in range(4):
+        if gd.get('dV0') and k < len(gd['dV0']):
+            sp[f'g_dV0_{k}'].setValue(float(gd['dV0'][k]))
+    for k in range(3):
+        if gd.get('dVe') and k < len(gd['dVe']):
+            sp[f'g_dVe_{k}'].setValue(float(gd['dVe'][k]))
+
+
+def _guide_curves(model, g):
+    """Curve list: every basis site x +-1 cell replicas x env copies.
+    Centers from the FITTED geometry (model.basis/cell) — not free params."""
+    from spammm.quantum import pme_lattice as pl
+    curves = []
+    a, b = model.cell
+    for isite, s in enumerate(model.basis):
+        col = _GUIDE_SITE_COLS[isite % len(_GUIDE_SITE_COLS)]
+        for j in (-1, 0, 1):
+            for i in (-1, 0, 1):
+                cx, cy = s + i * a + j * b
+                base = dict(cx=float(cx), cy=float(cy), V0=g['V0'] + g['dV0'][isite % 4],
+                            a=g['a'], b=g['b'], q=g['q'], theta=g['theta'], color=col)
+                curves.append(base)
+                for dV in g['dVe']:
+                    if abs(dV) > 1e-9:
+                        curves.append(dict(base, V0=base['V0'] + dV))
+    return curves
+
+
+def lat_run_guides(window):
+    """Draw/refresh the guide-fit dialog — cheap (exp cuts cached, guides numpy)."""
+    import time
+    if getattr(window, '_lat_params', None) is None:
+        return
+    if not getattr(window, 'lat_guide_chk', None) or not window.lat_guide_chk.isChecked():
+        return
+    try:
+        t0 = time.monotonic()
+        p = _lat_params(window)
+        model = _lat_model(window, p)
+        Vmin, Vmax = float(p['cut_Vmin']), float(p['cut_Vmax'])
+        step = max(5, round(float(p['cut_dV']) * 1000 / 5) * 5)
+        voltages = np.arange(round(Vmin * 1000 / 5) * 5, round(Vmax * 1000 / 5) * 5 + 1, step) / 1000
+        nfrac = int(p.get('cut_nfrac', 41))
+        exp, mV_used = model.sample_experiment_cuts(voltages, nfrac)
+        g = _guide_params(window)
+        curves = _guide_curves(model, g)
+        _guide_show(window, model, p, exp, voltages, nfrac, curves)
+        _lat_status(window, f'Guides: {len(curves)} curves, {len(voltages)}V x {nfrac} in {time.monotonic()-t0:.2f}s' + ('' if exp is not None else ' (NO experiment)'))
+    except Exception as e:
+        _lat_fail(window, 'Guides', e)
+
+
+def _guide_show(window, model, p, exp, voltages, nfrac, curves):
+    import matplotlib
+    matplotlib.use('Qt5Agg')
+    from spammm.quantum import pme_lattice as pl
+    dlg, fig, axes, canvas = _lat_dialog(window, '_lat_guide_dlg', 'Guide fit — exp cuts + ring guides')
+    g = _guide_params(window)
+    Vmin, Vmax = float(voltages[0]), float(voltages[-1])
+    extent = [0, 1, Vmin, Vmax]
+    fams, ends, line, pix = model._cut_families(nfrac)
+    for f, (name, starts, dirs) in enumerate(fams):
+        ax = axes[0, f]
+        ax.clear()
+        if exp is not None:
+            lo, hi = np.percentile(exp[f], [1, 99])
+            ax.imshow(exp[f], origin='lower', extent=extent, aspect='auto', cmap='gray', vmin=lo, vmax=hi)
+        ax.set_title(f'exp {name} + guides', fontsize=9)
+        ax.set_xlabel('fraction'); ax.tick_params(labelsize=7)
+        if f == 0:
+            ax.set_ylabel('V [V]')
+        # guides on BOTH member lines of the family (exp averages them)
+        for s0, dd in zip(starts, dirs):
+            s0 = np.asarray(s0, float); dd = np.asarray(dd, float)
+            Lm = float(np.linalg.norm(dd)); d = dd / Lm
+            for c in curves:
+                Vs, s1, s2 = pl.guide_cut_solve(s0, d, [c['cx'], c['cy']], c['V0'], c['a'], c['b'],
+                                              c.get('q', 1.), c.get('theta', 0.), c.get('p', 2.),
+                                              nV=300, Vmax=Vmax)
+                ax.plot(s1 / Lm, Vs, color=c['color'], lw=0.5, alpha=0.7)
+                ax.plot(s2 / Lm, Vs, color=c['color'], lw=0.5, alpha=0.7)
+        ax.set_xlim(0, 1); ax.set_ylim(Vmin, Vmax)
+    # bottom-left: exp xy map at VBias + ring ellipses at that V + sites + cut lines
+    ax = axes[1, 0]
+    ax.clear()
+    raw, mV = model.experiment_image(float(p['VBias']))
+    if raw is not None:
+        H, W = raw.shape
+        lo, hi = np.percentile(raw, [1, 99])
+        ax.imshow(raw, origin='upper', extent=[0, W - 1, H - 1, 0], cmap='gray', vmin=lo, vmax=hi, aspect='equal')
+        V = float(p['VBias'])
+        for c in curves:
+            re = pl.guide_r(max(V - c['V0'], 0.), c['a'], c['b'], c.get('p', 2.))
+            if re <= 0:
+                continue
+            pts = pl.guide_ellipse_points([c['cx'], c['cy']], re, c.get('q', 1.), c.get('theta', 0.))
+            px = model.physical_to_image(pts)
+            ax.plot(px[:, 0], px[:, 1], color=c['color'], lw=0.5, alpha=0.7)
+        sites = model.site_pixels(W, H)
+        ax.plot(sites[:, 0], sites[:, 1], 'y+', ms=4, mew=0.7)
+        for lines in pix:
+            for l in lines:
+                ax.plot(l[:, 0], l[:, 1], 'w:', lw=0.6)
+        ax.set_xlim(0, W - 1); ax.set_ylim(H - 1, 0)
+        ax.set_title(f'exp {mV} mV + rings', fontsize=9)
+    else:
+        ax.set_title('no experiment', fontsize=9)
+    ax.tick_params(labelsize=7)
+    for f in (1, 2):
+        axes[1, f].axis('off')
+    fig.suptitle(f"V0={g['V0']:.3f} a={g['a']:.3g} b={g['b']:.3g} q={g['q']:.2f} th={np.degrees(g['theta']):.0f}  dV0={g['dV0']} dVe={g['dVe']}", fontsize=8)
+    fig.tight_layout(rect=[0, 0, 1, 0.97])
+    canvas.draw_idle()

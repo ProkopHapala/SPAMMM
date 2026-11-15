@@ -36,6 +36,7 @@ Product FDBM path is **ModularAFMPipeline** (FAST_S3 GPU Stage-3 + FIRE PP scan)
 | GUI defaults vs CLI SSOT | **not yet identical** — see Open Issues (wrong Pauli spins were primary) | — |
 | Directional df, vertical compatibility | `compute_df*_dir(n=z)` matches established vertical functions; analytical x derivative retains z slices | `test_afm_morse.py::test_df_direction_*` |
 | Lateral scan geometry | `scan_fdbm(n=x)` and `scan_fdbm(n=z)` acquire identical `(x,y,z)` volumes on NVIDIA; only df projection changes | `test_afm_morse.py::test_scan_fdbm_oscillation_direction_does_not_replace_z_approach` |
+| CLI `--tip-mode clh` / `brh` smoke (benzene, 3ob, prolonged, gpu) | valence gate passed (Cl q_scf=8.133, Δρ −0.012; Br q_scf=8.393, Δρ +0.054); window shifted +0.424 / +0.550 Å; df bipolar | `debug/test_hx_tip/clh_benzene/compare_per_image.png` |
 
 ### CLI legacy vs FAST (RTX 3090, warm S3+S4 only)
 
@@ -60,9 +61,11 @@ Full report: [`doc/Tasks/PerfBenchmark_FDBM.md`](../Tasks/PerfBenchmark_FDBM.md)
 - **Pauli separate:** overlap FFT then `A·overlap^β` — never `1/k²`.
 - **Pauli A,β SSOT:** `AFM.PAULI_FITTED_DEFAULTS['3ob-3-1']` = **A=124.84, β=1.4330** (evaluation). Old single-atom fits (509.28 / 1.0586) are obsolete.
 - **Height SSOT:** df window 3.7–4.7 Å, amp=1.0 → `afm_df_height_stacks` + `compute_df_amp`.
+- **Halogen-down tips (2026-10-31):** `--tip-mode clh|brh` on `run_spm.py afm`. Each tip is its own 3ob-3-1 diatomic (halogen at the convolution origin, H at +bond). Pauli is that tip's total ρ and electrostatics are that tip's Δρ. mio cannot build them. The requested window is a CO-equivalent column; `tip_height_offset` adds Cl +0.424 Å and Br +0.550 Å (apex RvdW minus oxygen, plus a residual of 0.20 / 0.30 Å that RvdW alone left late on a Svec set_3 molecule). A, β and C6 stay the CO scalars — they are not densities. `stm br` is unchanged.
 - **Lateral/arbitrary AFM:** acquisition remains an `(x,y,z)` volume approached along z. For unit oscillation vector `n`, df is `-n·∇(F·n)`; finite amplitude samples along `n`. Only `amp*abs(n_z)` pads/aligns z, while x/y amplitude pads the lateral scan before cropping.
 - **CPU/legacy FFT path DEPRECATED (2026-10-06):** `SPAMMM_AFM_CPU_FFT=1`, `--cpu-fft`, and the unfused `fft_poisson`/`compute_pauli_overlap`/`compute_es_conv_field` NumPy path emit `DeprecationWarning` — parity backup only. Several× slower (PTCDA 17.7→4.8 s) and multi-GB complex128 workspaces. Product path is `stage3_fdbm_fields_fast` (fused GPU FAST_S3) everywhere; `SPAMMM_AFM_FAST_S3=0` is debug-only. Never `os.environ.setdefault('SPAMMM_AFM_CPU_FFT','1')` at module level — that silent forcing caused a 4× speed/memory regression.
 - **Residual waste (design doc):** densities still bounce GPU→CPU→GPU (projector context ≠ AFMulator context), two-basis calls share no SCF/projector state, tip+FFT plans rebuilt per molecule shape. Design + API sketch: [`doc/Tasks/FDBM_EndToEnd_GPU_Pipeline.md`](../Tasks/FDBM_EndToEnd_GPU_Pipeline.md). `get_density_from_dftb_dense` gained `dm_in`/`need_es`/`need_ves` (2026-10-07) — dual-basis caller now does ONE SCF + skips unused V_ES/ρ_na.
+- **`nMaxAtom` stride contract (2026-11-02):** the task-build stride MUST reach the projection kernel unchanged — `build_tasks_dev` returns `(tasks, task_atoms, n_tasks, nMaxAtom)` and `project_density_dense` raises `ValueError` on mismatch. Pre-fix, `project_densities` never forwarded it → kernel read stride 64 vs built `nmax_atom` → silent ρ corruption (washed-out AFM, Fz collapse 0.23→0.005, `q_diff` −0.44 e as first diagnostic). `project_orbital` had the twin bug. Default 64; raise only when `"block has N atoms > nMaxAtom"` trips. See [Caveats.md](../Caveats.md) §23; L0 regression `tests/SPM/test_fdbm_pipeline_v2.py::test_task_stride_{parity,guard}`.
 
 ## Open Issues
 

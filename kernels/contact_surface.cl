@@ -1706,6 +1706,28 @@ inline float4 cs_eval_contact_pme_at(
     return (float4)(F.x, F.y, F.z, E);
 }
 
+// Same pair law as evalMorseC_QZs_toImg: four tip charges at world-z offsets.
+// LATOMS.w is r_lo, not the charge — the charge is Lq. Qs is the raw tip charge
+// (not pre-multiplied). A zero Qs returns immediately, so a Morse-only fit is unchanged.
+inline float4 cs_tip_sites_coulomb(
+    float3 pos, __local const float4* LATOMS, __local const float* Lq, int nat,
+    float4 Qs, float4 QZs)
+{
+    if (Qs.x == 0.0f && Qs.y == 0.0f && Qs.z == 0.0f && Qs.w == 0.0f)
+        return (float4)(0.0f, 0.0f, 0.0f, 0.0f);
+    float4 s = Qs * COULOMB_CONST;
+    float4 fe = (float4)(0.0f, 0.0f, 0.0f, 0.0f);
+    for (int j = 0; j < nat; j++) {
+        float4 xyzq = LATOMS[j];
+        xyzq.w = Lq[j];
+        fe += getCoulombAFM(xyzq, pos + (float3)(0.0f, 0.0f, QZs.x)) * s.x;
+        fe += getCoulombAFM(xyzq, pos + (float3)(0.0f, 0.0f, QZs.y)) * s.y;
+        fe += getCoulombAFM(xyzq, pos + (float3)(0.0f, 0.0f, QZs.z)) * s.z;
+        fe += getCoulombAFM(xyzq, pos + (float3)(0.0f, 0.0f, QZs.w)) * s.w;
+    }
+    return fe;
+}
+
 inline float4 cs_eval_contact_pme_local_at(
     float x, float y, float z,
     __global const float* mesh_coeffs, int nx, int ny, int nz,
@@ -2370,13 +2392,18 @@ __kernel void relaxStrokesTiltedContactPMELocal(
     __global float4* out_fe0, int fe0_mask,
     float4 tipA, float4 tipB, float4 tipC,
     float4 stiffness, float4 dpos0, float4 relax_params, float4 surfFF,
-    int n_scan, int nz, __local float4* LATOMS, __local float* LCOEFFS)
+    int n_scan, int nz,
+    __global const float* charges, float4 Qs, float4 QZs,
+    __local float4* LATOMS, __local float* LCOEFFS, __local float* LQ)
 {
     int gid = get_global_id(0);
     int lid = get_local_id(0);
     int lsize = get_local_size(0);
     int nat = core_meta.x;
-    for (int i = lid; i < nat; i += lsize) LATOMS[i] = atoms[i];
+    for (int i = lid; i < nat; i += lsize) {
+        LATOMS[i] = atoms[i];
+        LQ[i] = charges[i];
+    }
     for (int i = lid; i < nat * CS_PME_NMODES; i += lsize) LCOEFFS[i] = atom_coeffs[i];
     barrier(CLK_LOCAL_MEM_FENCE);
     if (gid >= n_scan) return;
@@ -2406,6 +2433,7 @@ __kernel void relaxStrokesTiltedContactPMELocal(
             if (min_r < min_r_acc) { min_r_acc = min_r; offender_acc = offender; }
             overflow_acc += overflow;
             if (status & 1 || status & 2) break;
+            fe += cs_tip_sites_coulomb(pos, LATOMS, LQ, nat, Qs, QZs);
             float3 f = fe.xyz;
             float3 dpos = pos - tipPos;
             float3 dpos_ = rotMat(dpos, tipA.xyz, tipB.xyz, tipC.xyz);
@@ -2430,6 +2458,8 @@ __kernel void relaxStrokesTiltedContactPMELocal(
         status_acc |= status;
         if (min_r < min_r_acc) { min_r_acc = min_r; offender_acc = offender; }
         overflow_acc += overflow;
+        if (!(status & 1 || status & 2))
+            fe += cs_tip_sites_coulomb(pos, LATOMS, LQ, nat, Qs, QZs);
         float4 fe_;
         fe_.xyz = rotMat(fe.xyz, tipA.xyz, tipB.xyz, tipC.xyz);
         fe_.w = fe.w;
@@ -2440,10 +2470,13 @@ __kernel void relaxStrokesTiltedContactPMELocal(
         if (out_fe0 && (fe0_mask & (1 << iz))) {                // field at the UNDEFLECTED PP pos (== host eval_Fz0), only on masked slices; iz-major layout -> per-slice contiguous download
             int st0 = 0; float mr0 = 1e30f; int of0 = -1; int ov0 = 0;
             float3 p0u = tipPos + dpos0_.xyz;
-            out_fe0[iz * n_scan + gid] = cs_eval_contact_pme_local_at(p0u.x, p0u.y, p0u.z,
+            float4 fe0v = cs_eval_contact_pme_local_at(p0u.x, p0u.y, p0u.z,
                 mesh_coeffs, mesh_meta.x, mesh_meta.y, mesh_meta.z,
                 mesh_origin_h.x, mesh_origin_h.y, mesh_origin_h.z, mesh_origin_h.w,
                 LATOMS, LCOEFFS, nat, core_bucket_meta.w, &st0, &mr0, &of0, &ov0);
+            if (!(st0 & 1 || st0 & 2))
+                fe0v += cs_tip_sites_coulomb(p0u, LATOMS, LQ, nat, Qs, QZs);
+            out_fe0[iz * n_scan + gid] = fe0v;
         }
         tipPos += dTip.xyz;
         pos += dTip.xyz;

@@ -435,3 +435,103 @@ class LatticePME:
     def cut_correlations(self, sim_dIdV, exp):
         """Branch-signal correlation per family -> [3] floats."""
         return [float(np.sum(branch_signal(s) * branch_signal(e))) for s, e in zip(sim_dIdV, exp)]
+
+
+# ============================================================================
+# Parametric guide curves for experimental ring fitting (Stage A).
+# See GUIDELINE_FIT_DESIGN.md (export repo) and TUTORIAL_PME_model.md §8.
+#
+# One ring is a 2D object in the xy plane:
+#     r_e^p = a*u + b*u^2 ,  u = V - V0 >= 0
+#     r_e^2 = x'^2 + y'^2/q^2   in the frame rotated by theta
+# a [A^2/V] = 1/K vertex curvature; b [A^2/V^2] = anharmonic opening
+# (b=0 parabola; b>0 linear-asymptote / hyperbolic opening at high V);
+# q = ellipse aspect (quadrupole anisotropy), theta = tilt.
+# Curves are dicts {'cx','cy','V0','a','b','q','theta', opt 'p','color','on'}.
+# ============================================================================
+
+
+def guide_r(u, a, b, p=2.):
+    """Radius r_e(u) of a guide curve: r_e^p = a*u + b*u^2, u = V-V0 >= 0."""
+    return np.power(np.maximum(a * u + b * u * u, 0.), 1. / p)
+
+
+def guide_u(r, a, b, p=2.):
+    """Inverse of guide_r: u = V-V0 at radius r (b=0 limit u = r^p/a)."""
+    rp = np.power(r, p)
+    if b == 0:
+        return rp / a
+    return (np.sqrt(a * a + 4. * b * rp) - a) / (2. * b)
+
+
+def guide_xy(X, Y, x0, y0, V0, a, b, q=1., theta=0., p=2.):
+    """V(x,y) of a guide ring over xy grids (for map overlays/contours)."""
+    ct, st = np.cos(theta), np.sin(theta)
+    xr = ct * (X - x0) + st * (Y - y0)
+    yr = -st * (X - x0) + ct * (Y - y0)
+    re = np.sqrt(xr * xr + yr * yr / (q * q))
+    return V0 + guide_u(re, a, b, p)
+
+
+def guide_ellipse_points(c, re, q=1., theta=0., n=128):
+    """(n,2) points of the guide ellipse x'^2 + y'^2/q^2 = re^2 at center c."""
+    t = np.linspace(0., 2. * np.pi, n)
+    ct, st = np.cos(theta), np.sin(theta)
+    xr, yr = re * np.cos(t), re * q * np.sin(t)
+    return np.c_[c[0] + ct * xr - st * yr, c[1] + st * xr + ct * yr]
+
+
+def guide_cut_solve(P0, d, c, V0, a, b, q=1., theta=0., p=2., nV=400, Vmax=None):
+    """Intersection of a guide ring ellipse with a cut line P(s)=P0+s*d
+    (s in A, |d|=1) — the curve's appearance in an xV panel. Quadratic in s
+    per V -> 0..2 roots; off-axis rings get an up-shifted vertex for free.
+    Returns (Vs, s1, s2), NaN where the ellipse does not reach the cut."""
+    Vs = np.linspace(V0, Vmax if Vmax is not None else V0 + 2., nV)
+    res = guide_r(Vs - V0, a, b, p)
+    e1 = np.array([np.cos(theta), np.sin(theta)])
+    e2 = np.array([-np.sin(theta), np.cos(theta)])
+    A = np.asarray(P0, float) - np.asarray(c, float)
+    al = (e1 @ d) ** 2 + (e2 @ d) ** 2 / (q * q)
+    be = 2. * ((e1 @ A) * (e1 @ d) + (e2 @ A) * (e2 @ d) / (q * q))
+    ga = (e1 @ A) ** 2 + (e2 @ A) ** 2 / (q * q) - res * res
+    disc = be * be - 4. * al * ga
+    ok = disc >= 0
+    sq = np.sqrt(np.maximum(disc, 0.))
+    s1 = np.where(ok, (-be - sq) / (2. * al), np.nan)
+    s2 = np.where(ok, (-be + sq) / (2. * al), np.nan)
+    return Vs, s1, s2
+
+
+def expand_family(base, dVs):
+    """Copies of curve dict `base` with vertices V0+dV — a conditional/env
+    family (same center + shape, shifted vertices)."""
+    return [dict(base, V0=base['V0'] + float(dV)) for dV in np.atleast_1d(dVs)]
+
+
+def guide_curves_on_cuts(model, curves, nfrac, Vmin, Vmax, nV=300):
+    """Evaluate a curve list on the model's 3 canonical cut families.
+
+    Uses the same _cut_families geometry as scan_cuts/sample_experiment_cuts:
+    each family averages two parallel member lines — guides are solved on
+    BOTH members and overlaid. Returns list per family of
+    (fractions, [ (Vs, fr1, fr2) per member line ]) for drawing."""
+    fams, ends, line, _ = model._cut_families(nfrac)
+    out = []
+    for (name, starts, dirs), end in zip(fams, ends):
+        L = float(np.linalg.norm(end))
+        member_sols = []
+        for s0, dd in zip(starts, dirs):
+            s0 = np.asarray(s0, float); dd = np.asarray(dd, float)
+            Lm = float(np.linalg.norm(dd)); d = dd / Lm
+            fam_sol = []
+            for c in curves:
+                if not c.get('on', True):
+                    continue
+                Vs, s1, s2 = guide_cut_solve(s0, d, [c['cx'], c['cy']], c['V0'],
+                                             c['a'], c['b'], c.get('q', 1.),
+                                             c.get('theta', 0.), c.get('p', 2.),
+                                             nV=nV, Vmax=Vmax)
+                fam_sol.append((Vs, s1 / Lm, s2 / Lm, c.get('color', 'w')))
+            member_sols.append(fam_sol)
+        out.append((name, member_sols))
+    return out

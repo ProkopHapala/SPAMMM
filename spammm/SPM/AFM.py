@@ -1633,17 +1633,17 @@ class AFMulator(OpenCLBase):
     def _pme_preflight(self, p, query_bounds, *, max_resident_bytes=None):
         """Host preflight checks (fail-loud). Rejects unsupported/bad configurations.
 
-        - Rejects unsupported multi-site tip charges (MVP oracle is radial only).
+        - Rejects multi-site tipQs together with a nonzero radial q_tip (both would enter the image).
         - Rejects bad mesh bounds (NaN, inverted, or zero-extent query envelope).
         - Rejects cell_size < r_cut (bucket completeness requires >= r_cut).
         - Rejects metadata/layout mismatch (na mismatch, non-finite atoms).
         - Rejects estimated device allocation overflow (resident > device global).
         """
-        # Multi-site tip charges: MVP oracle is radial (PLQH=(1,1,q_tip,0)).
-        # tipQs/tipQZs electrostatics is not radial → out of scope.
-        if np.any(np.abs(self.tipQs) > 1e-12):
-            raise ValueError(f"contact_pme MVP does not support multi-site tip charges "
-                             f"(tipQs={self.tipQs} nonzero); set tipQs[:]=0 and use q_tip in SplitParams")
+        # Radial q_tip is the monopole baked into the PME fit. Multi-site tipQs is the
+        # GridFF sum (getCoulombAFM at QZs), added at scan time, and is not radial.
+        # The two together would put electrostatics in the image twice.
+        if np.any(np.abs(self.tipQs) > 1e-12) and abs(float(p.q_tip)) > 1e-12:
+            raise ValueError(f"tipQs={self.tipQs} and q_tip={p.q_tip} are both nonzero")
         # Mesh bounds
         qb = np.asarray(query_bounds, dtype=np.float64)
         if qb.shape != (3, 2):
@@ -1721,7 +1721,9 @@ class AFMulator(OpenCLBase):
             z_above_lo, z_above_hi: z range above zmax when query_bounds is None [Å]
             n_shells, n_endpoint, n_holdout, seed: core fit sampling params
             split_mode: 'paw' (default even-poly), 'hermite', 'plateau', 'rho', 'softcore'
-            q_tip: tip charge for radial damped Coulomb (PLQH H channel); tipQs must be 0
+            q_tip: radial monopole baked into the fit (PLQH H). A quadrupole is not
+                radial: leave q_tip at 0 and set tipQs/tipQZs, which the local FIRE
+                scan sums with getCoulombAFM. Both nonzero is rejected.
         Returns:
             ContactPMEParams
         """
@@ -2128,7 +2130,7 @@ class AFMulator(OpenCLBase):
         n_off = max(int(params.bucket_offsets.size), 1)
         self.try_make_buffers({
             'cpm_mesh': nc_mesh * 4, 'cpm_atoms': na * 16, 'cpm_core_coeffs': nc_core * 4,
-            'cpm_buckets': n_buck * 4, 'cpm_offsets': n_off * 4,
+            'cpm_buckets': n_buck * 4, 'cpm_offsets': n_off * 4, 'cpm_q': na * 4,
         }, suffix='_cl')
         key = id(params)
         if (not force) and getattr(self, '_cpm_upload_id', None) == key:
@@ -2136,8 +2138,13 @@ class AFMulator(OpenCLBase):
         atoms4 = np.zeros((na, 4), dtype=np.float32)
         atoms4[:, :3] = params.atom_pos.astype(np.float32)
         atoms4[:, 3] = np.ascontiguousarray(params.core_fit.r_lo, dtype=np.float32)
+        sp = getattr(params, 'split_params', None)
+        q = np.zeros(na, np.float32) if sp is None or getattr(sp, 'q', None) is None else np.asarray(sp.q, np.float32).ravel()
+        if q.shape != (na,) or not np.isfinite(q).all():
+            raise ValueError(f'contact_pme charges must be finite length {na}, got {q.shape}')
         self.toGPU_(self.cpm_mesh_cl, np.ascontiguousarray(params.mesh_coeffs, dtype=np.float32).ravel())
         self.toGPU_(self.cpm_atoms_cl, atoms4)
+        self.toGPU_(self.cpm_q_cl, np.ascontiguousarray(q))
         self.toGPU_(self.cpm_core_coeffs_cl, np.ascontiguousarray(params.core_fit.coeffs, dtype=np.float32).ravel())
         self.toGPU_(self.cpm_buckets_cl, np.ascontiguousarray(params.bucket_atoms, dtype=np.int32))
         self.toGPU_(self.cpm_offsets_cl, np.ascontiguousarray(params.bucket_offsets, dtype=np.int32))
@@ -2693,6 +2700,9 @@ class AFMulator(OpenCLBase):
                     iz1_b, pm1_b,
                     LATOMS, LCOEFFS)
             elif relax_mode == 'fire':
+                Qs = np.asarray(self.tipQs, np.float32).reshape(4)
+                QZs = np.asarray(self.tipQZs, np.float32).reshape(4)
+                LQ = cl.LocalMemory(na * 4)
                 if fe0 is not False and fe0 is not None:
                     self.try_make_buffers({'cpm_scan_fe0': n_scan * nz * 16}, suffix='_cl')   # float4 per (iz,gid), iz-major planes
                     fe0_b = self.cpm_scan_fe0_cl
@@ -2709,7 +2719,8 @@ class AFMulator(OpenCLBase):
                     self.scan_pts_cl, self.scan_FEs_cl, self.scan_disps_cl, fe0_b, np.int32(fe0_mask),
                     self.tipA, self.tipB, tipC, self.stiffness,
                     self.dpos0, self.relax_pars, self.surfFF,
-                    np.int32(n_scan), np.int32(nz), LATOMS, LCOEFFS)
+                    np.int32(n_scan), np.int32(nz),
+                    self.cpm_q_cl, Qs, QZs, LATOMS, LCOEFFS, LQ)
             else:
                 raise ValueError(f"relax_mode must be 'fire', 'qn' or 'sph', got {relax_mode!r}")
         else:

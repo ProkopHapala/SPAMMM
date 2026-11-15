@@ -897,3 +897,35 @@ where `v_L` is C²-matched to the true potential at `r_b`. For a field-space
 split there is no analytic join point — the compact-core radius is still
 the locality knob (PIC cell size follows the core support), but its
 smallest-safe value must be re-measured per field representation.
+
+## 23. Density projector `nMaxAtom` — task-build stride MUST equal kernel stride (silent ρ corruption)
+
+`GridProjector.project_density_dense` / `project_orbital` /
+`FDBMPipeline.project_densities` index `task_atoms` at a per-block stride
+`nMaxAtom` (atom-slot capacity per 8³-voxel block — NOT an atom count).
+If the task list is built at one stride and the kernel launched at
+another, the kernel reads atom indices from wrong offsets **with no
+error** → orbital contributions dropped/misread → weakened ρ → Pauli
+repulsion collapses → washed-out/featureless AFM (or a whole molecule
+invisible). Symmetric corruption both directions: stride 96 build + 64
+kernel reads padding; 24 + 64 reads past each task's list (~10–13 e lost,
+visible in the `q_diff` charge check — first diagnostic).
+
+**2026-11-02 instance:** `project_densities` built `tasks_dev` at
+`nmax_atom` but never passed it to `project_density_dense` (kernel
+defaulted 64). Any `nmax_atom≠64` silently corrupted ρ — washed-out
+literature-reproduction images, `Fz max` 0.23→0.005, `q_diff` −0.44 e.
+`project_orbital` had the twin bug (hardcoded-64 build vs arg stride).
+
+**Contract (now enforced):**
+- `build_tasks_dev` returns `(tasks_buff, task_atoms_buff, n_tasks,
+  nMaxAtom)` — the stride travels with the buffers;
+- `project_density_dense` raises `ValueError` when `tasks_dev[3] !=
+  nMaxAtom`;
+- every call site passes `nMaxAtom` explicitly.
+
+**Rule:** default `nMaxAtom=64` everywhere; raise ONLY when a dense
+cluster trips `"block has N atoms > nMaxAtom"` — never as a
+per-molecule `max(64,natoms)` heuristic (that advice in invPPAFM docs
+was what armed the bug). When ρ looks wrong check `q_diff` FIRST —
+large |q_diff| localizes the fault to projection, not Pauli/grid/scan.

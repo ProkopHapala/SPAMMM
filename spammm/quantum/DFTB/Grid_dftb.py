@@ -428,8 +428,11 @@ class GridProjector(OpenCLBase):
 
     def build_tasks_dev(self, atoms, grid_spec, block_res=8, nMaxAtom=64):
         """Device-resident variant of build_tasks_gpu: same kernels, but the compacted
-        task list STAYS on the GPU — returns (tasks_buff, task_atoms_buff, n_tasks)
-        for direct use as project_density_dense kernel args (tasks_dev=...).
+        task list STAYS on the GPU — returns (tasks_buff, task_atoms_buff, n_tasks,
+        nMaxAtom) for direct use as project_density_dense kernel args (tasks_dev=...).
+        The 4th element is the stride the task_atoms buffer was built with — pass it
+        through as nMaxAtom or the projection kernel silently reads the wrong slots
+        (2026-11-02 corruption bug). project_density_dense asserts the match.
         Skips the tasks_np/task_atoms_np download→re-upload round-trip and the host
         argsort (load-balance nicety only). Host still downloads the small
         block_counts array for n_tasks + the nMaxAtom safety check."""
@@ -477,7 +480,7 @@ class GridProjector(OpenCLBase):
                 self.gtask_block_counts_buff, self.gtask_task_offsets_buff, self.gtask_task_atoms_raw_buff,
                 self.gtask_tasks_out_buff, self.gtask_task_atoms_out_buff, np.int32(nMaxAtom))
         # NOTE: no host argsort by 'na' — ordering only affects work-group load balance, not results.
-        return self.gtask_tasks_out_buff, self.gtask_task_atoms_out_buff, n_tasks
+        return self.gtask_tasks_out_buff, self.gtask_task_atoms_out_buff, n_tasks, nMaxAtom
 
     def build_tasks_selected(self, atoms, grid_spec, block_res=8, nMaxAtom=64):
         """Dispatch to GPU or CPU task builder. Controlled by SPAMMM_AFM_CPU_TASKS (default GPU).
@@ -1433,7 +1436,10 @@ class GridProjector(OpenCLBase):
             orb_offsets: (natoms+1,) cumulative orbital offsets
             atoms_dict: dict with 'pos', 'Rcut', 'type'
             grid_spec: dict with 'origin', 'dA', 'dB', 'dC', 'ngrid'
-            nMaxAtom: max atoms per task
+            nMaxAtom: max atoms per task — the task_atoms stride. MUST equal the
+                stride the task list was built with (build_tasks_dev carries it as
+                tasks_dev[3]; a mismatch is caught by ValueError — see 2026-11-02
+                corruption bug). Default 64 everywhere.
             bAlloc: if True (default), reallocate GPU buffers if sizes changed
             out_cl: optional cl.Buffer (nxyz float32, same (nx,ny,nz) C-order layout as the
                 host return). When given, the kernel writes there, the B3_FACTOR is folded
@@ -1450,7 +1456,13 @@ class GridProjector(OpenCLBase):
             if self.verbosity > 0: print(f"[DEBUG] project_density_dense: n_tasks={len(tasks_np)}")
             n_tasks = len(tasks_np)
         else:
-            tasks_buff, task_atoms_buff, n_tasks = tasks_dev
+            tasks_buff, task_atoms_buff, n_tasks = tasks_dev[:3]
+            # tasks_dev carries the stride the atom list was built with — a mismatch
+            # silently reads wrong slots -> corrupted rho (2026-11-02 bug). Fail loud.
+            if len(tasks_dev) >= 4 and int(tasks_dev[3]) != int(nMaxAtom):
+                raise ValueError(
+                    f"project_density_dense: tasks_dev built with nMaxAtom={tasks_dev[3]} "
+                    f"but kernel arg nMaxAtom={nMaxAtom} — stride mismatch corrupts density")
             tasks_np = task_atoms_np = None
             if self.verbosity > 0: print(f"[DEBUG] project_density_dense: n_tasks={n_tasks} (device-resident tasks)")
 
@@ -2070,8 +2082,10 @@ class GridProjector(OpenCLBase):
         import numpy as np
         import time
 
-        # Build tasks
-        tasks_np, task_atoms_np = self.build_tasks_selected(atoms_dict, grid_spec, nMaxAtom=64, block_res=8)
+        # Build tasks — MUST use the passed nMaxAtom: the projection kernel reads
+        # task_atoms at the same stride; a hardcoded 64 vs arg nMaxAtom silently
+        # corrupts (same bug class as project_density_dense/tasks_dev 2026-11-02).
+        tasks_np, task_atoms_np = self.build_tasks_selected(atoms_dict, grid_spec, nMaxAtom=nMaxAtom, block_res=8)
         if self.verbosity > 0: print(f"[DEBUG] project_orbital: n_tasks={len(tasks_np)}")
 
         # Coefficient packing (vectorized)

@@ -162,6 +162,7 @@ python run_spm.py afm --xyz data/xyz/PTCDA.xyz --projection prolonged --osc-dir 
   back to the requested XY image; Fz is shown at the same z.
 - For arbitrary `n`, only `amp*abs(nz)` pads z and shifts the amp-aligned Fz comparison.
 - `--base-pos` is only a constant world-coordinate scan offset; it does not set a lateral-AFM height.
+- `--tip-bend dx,dy` moves the probe-particle spring rest to `dpos0=(dx,dy,-L,L)`. The radial spring still holds the probe on the sphere of radius `L` (`--bond-length`). `0,0` is the straight tip. This is the gpu pipeline only.
 
 **Which PNGs to write** (`--plots` CSV):
 
@@ -180,9 +181,13 @@ python run_spm.py afm --xyz data/xyz/benzene.xyz --basis 3ob-3-1 --projection st
 python run_spm.py afm --smiles-example naphthalene --projection prolonged --show-atoms
 python run_spm.py afm --xyz data/xyz/PTCDA.xyz --projection both --plots all
 python run_spm.py afm --cube /path/to/rho_N.cube --xyz data/xyz/mol.xyz --projection both
+python run_spm.py afm --xyz data/xyz/benzene.xyz --tip-mode clh --h-min 3.7 --h-max 4.1
+python run_spm.py afm --xyz data/xyz/benzene.xyz --tip-mode brh --h-min 3.7 --h-max 4.1
 ```
 
-Key flags: `--basis`, `--projection` (`stock`|`prolonged`|`both`), `--tip-mode` (`co`|`gaussian`), `--scale` (`per_image` default | `per_column` | `common`), `--show-atoms`, `--plots`, height / amp flags above.
+Key flags: `--basis`, `--projection` (`stock`|`prolonged`|`both`), `--tip-mode` (`co`|`clh`|`brh`|`gaussian`), `--scale` (`per_image` default | `per_column` | `common`), `--show-atoms`, `--plots`, height / amp flags above.
+
+**Halogen tips** (`--tip-mode clh` or `brh`, FDBM `--model` only). HCl and HBr with the halogen toward the sample and H along +z. Pauli uses that tip's total density and electrostatics use that same tip's Δρ — the CO density is not mixed in. The basis is always 3ob-3-1, because mio-1-1 has no Cl/Br Slater–Koster files. `--h-min`/`--h-max` stay the CO-equivalent columns; the scan is raised by `AFM_utils.tip_height_offset` so contrast inversion falls in the same place (Cl **+0.424 Å** = van der Waals 0.224 + residual 0.20; Br **+0.550 Å** = van der Waals 0.250 + residual 0.30). The residual is what the van der Waals difference alone left short on a Svec set_3 molecule (2026-10-31). Pauli A, β and the CO dispersion scalar are not retuned. The figure is labeled with the absolute probe height. `stm br` does not accept these tips. If the shifted window plus the amplitude would leave the density grid, `z_vac` is raised to cover it.
 
 **Strip display SSOT** (skill:`afm-plotting` § overview strip display, USER 2026-07-28):
 
@@ -250,12 +255,23 @@ python run_spm.py afm --model contact_pme --xyz debug/mol_flakes/rand8p1_s102r.x
 | Flag | Default | Meaning |
 |------|---------|---------|
 | `--pme-split` | `paw` | Long/short split (`paw`/`hermite`/`plateau`/`rho`/`softcore`) |
-| `--pme-q-tip` | `0` | Radial tip charge (multi-site `tipQs` forced off — PME is radial only) |
+| `--pme-q-tip` | `0` | Radial tip charge baked into the PME fit. Leave it at 0 when `tipQs` is set. |
 | `--pme-h-mesh` | `1.0` | Coarse mesh spacing [Å] |
 | `--pme-halo` | `6` | Mesh halo nodes per side |
 | `--pme-r-cut` | `6.0` | Legacy rho outer cutoff [Å] |
 | `--pme-z-lo` / `--pme-z-hi` | `3.0` / `8.0` | Query envelope above zmax [Å] — must cover the **whole relaxed PP trajectory**, not just the scan plane: apex starts at `h_max+amp+bond_length` (≈8.4 Å at defaults) and strong repulsion/substrate wells can push the PP outside. Enlarge if you hit `stencil_out_of_bounds` postflight errors (see `doc/Caveats.md` §19). |
 | heights / margin | same as `afm` | `--h-min`…`--h-max`/`--h-step`, `--amp`, `--K-LAT`, `--K-RAD`, `--bond-length`, `--scan-margin`, `--margin` |
+
+**Quadrupole tip on the local FIRE scan.** The PME fit is radial, so a
+charge sitting off the probe cannot go into `q_tip`. Set `q_tip = 0` and
+put the tip in `tipQs` / `tipQZs`. `relaxStrokesTiltedContactPMELocal`
+adds the same sum as GridFF `getCoulombAFM`, at `pos + (0,0,tipQZs)`,
+using the sample charges from `SplitParams.q` (the atom `.w` slot in that
+kernel is `r_lo`, not the charge). The CO-apex recipe is three sites at
+`z = +0.5, 0, −0.5` Å with charges `−q, +2q, −q`. The close site is
+negative, so it repels a negative sample atom (QEq oxygen). Net charge
+and dipole are zero. The traceless moment is `Qzz = Σ q (3z² − r²) = −q`
+in e/Å². The quasi-Newton and sphere relax kernels do not add this sum.
 
 **Outputs** (to `--outdir`, default `debug/spm_afm`): `compare_<scale>.png`
 df/Fz height strip, `params.txt`, and the usual `plots` products

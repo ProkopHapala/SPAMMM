@@ -1354,6 +1354,8 @@ def get_pbc_chain_art(name):
 
 def _pbc_defaults(name):
     """PBC_CELL_PARAMS lookup; generated acene names get per-junction-kind defaults."""
+    if name is None:
+        return {}
     if name in PBC_CELL_PARAMS:
         return PBC_CELL_PARAMS[name]
     if name.startswith('st') and 'x' in name:
@@ -1615,7 +1617,7 @@ def build_pbc_cell(name=None, art=None, hbond_length=2.8, vac_x=10.0, vac_z=10.0
             d = apos_c[idx] - p0
             apos_c[idx] = p0 + d * c + np.cross(axv, d) * s + axv * (d @ axv)[:, None] * (1.0 - c)
 
-    lvs = np.array([[apos_c[:, 0].ptp() + vac_x, 0.0, 0.0], [0.0, Ly, 0.0], [0.0, 0.0, apos_c[:, 2].ptp() + vac_z]])
+    lvs = np.array([[np.ptp(apos_c[:, 0]) + vac_x, 0.0, 0.0], [0.0, Ly, 0.0], [0.0, 0.0, np.ptp(apos_c[:, 2]) + vac_z]])
     lvec = np.array([0.0, Ly, 0.0])
 
     # junctions: hbonds_ascii = (h_idx, acc_idx); donor = heavy neighbour of h;

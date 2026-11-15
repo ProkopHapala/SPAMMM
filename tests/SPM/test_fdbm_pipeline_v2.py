@@ -123,3 +123,39 @@ def test_scan_parity(azaindol_ref, azaindol_new):
     assert _corr(leg.E_diss, new.E_diss) >= 0.99
     assert np.array_equal(leg.heights, new.heights)
     assert np.array_equal(leg.scan_xs, new.scan_xs)
+
+
+def _proj_atoms_and_dm(azaindol_new):
+    """Stock projector + atoms_dict + dm reused from the pipeline's last_prep."""
+    pipe = azaindol_new['pipe']
+    prep = pipe.last_prep
+    proj = pipe.projectors[('stock', os.path.abspath(prep['basis_hsd_path']))]
+    atoms = pipe._atoms_dict(prep['dftb_data'], prep['basis_ang'])
+    return proj, atoms, np.asarray(prep['dm'], np.float32), prep['norb_per_atom'], prep['orb_offsets']
+
+
+def test_task_stride_parity(azaindol_ref, azaindol_new):
+    """2026-11-02 regression: tasks_dev stride must reach the kernel unchanged.
+
+    Project the same dm through the device-resident tasks path at nMaxAtom=64
+    vs 96 — rho must agree to fp32 noise. Pre-fix the kernel silently read a
+    hardcoded 64 stride vs the built stride -> washed-out/corrupted density.
+    """
+    proj, atoms, dm, norb, off = _proj_atoms_and_dm(azaindol_new)
+    outs = {}
+    for nma in (64, 96):
+        tdev = proj.build_tasks_dev(atoms, azaindol_ref['grid_spec'], nMaxAtom=nma)
+        outs[nma] = proj.project_density_dense(dm, norb, off, atoms, azaindol_ref['grid_spec'],
+                                             nMaxAtom=nma, tasks_dev=tdev)
+    d = np.abs(outs[64] - outs[96]).max()
+    print(f"stride parity max|rho64-rho96|={d:.3e}")
+    assert np.allclose(outs[64], outs[96], atol=1e-5), f"stride parity max|d|={d:.3e}"
+
+
+def test_task_stride_guard(azaindol_ref, azaindol_new):
+    """Mismatched tasks_dev/nMaxAtom stride must fail loud, not corrupt."""
+    proj, atoms, dm, norb, off = _proj_atoms_and_dm(azaindol_new)
+    tdev = proj.build_tasks_dev(atoms, azaindol_ref['grid_spec'], nMaxAtom=64)
+    with pytest.raises(ValueError, match="stride mismatch"):
+        proj.project_density_dense(dm, norb, off, atoms, azaindol_ref['grid_spec'],
+                                   nMaxAtom=96, tasks_dev=tdev)
