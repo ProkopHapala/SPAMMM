@@ -509,7 +509,7 @@ def plot_afm_variant_height_strip(variants, row_specs, heights, out_path, *,
                                   colorbar=None, figsize_col=None, figsize_row=None,
                                   amp=None, apos=None, show_atoms=False, extent=None,
                                   atom_ms=2.0, atom_alpha=0.55, amp_align=False, amp_z=None,
-                                  long_axis_vertical=True, tight=True):
+                                  long_axis_vertical=True, tight=True, df_share_column_clim=False):
     """Multi-row × multi-height AFM compare strip (df/Fz/STM/BR-STM × methods).
 
     USER SSOT defaults (do not regress — skill:`afm-plotting`):
@@ -525,6 +525,9 @@ def plot_afm_variant_height_strip(variants, row_specs, heights, out_path, *,
         long_axis_vertical: if True, display so max(nx,ny) is the vertical image axis
         tight: pack panels; figure inches ∝ display pixels so no empty bands inside axes
         colorbar: None → False when scale=='per_image' or tight; else True
+        df_share_column_clim: opt-in (codec/compression validation ONLY) — df participates
+            in per-column shared clim so amplitude loss stays visible across rows. Forbidden
+            for the experiment-style compare strips (USER SSOT: df per-panel there).
     """
     heights = np.asarray(heights, dtype=np.float64)
     n_h = len(heights)
@@ -580,17 +583,17 @@ def plot_afm_variant_height_strip(variants, row_specs, heights, out_path, *,
         col_clim = {}
         if scale == 'per_column':
             for qty, keys in qty_keys.items():
-                if qty == 'df':
-                    continue  # df never shares column clim
+                if qty == 'df' and not df_share_column_clim:
+                    continue  # df never shares column clim (unless codec-validation opt-in)
                 stack = np.concatenate([
                     np.asarray(variants[k][qty][:, :, ih], dtype=np.float64).ravel() for k in keys])
-                col_clim[qty] = afm_panel_clim(stack, pct=pct, symmetric=_afm_strip_symmetric(qty))
+                col_clim[qty] = afm_panel_clim(stack, pct=pct, symmetric=_afm_strip_symmetric(qty) or (qty == 'df' and df_share_column_clim))
 
         for ir, (qty, key, ylab, cmap) in enumerate(row_specs):
             ax = axes[ir, ih]
             arr = np.asarray(variants[key][qty][:, :, ih], dtype=np.float64)
             # df: always per-image vmin/vmax (full image range — USER SSOT, never shared df clim)
-            if qty == 'df':
+            if qty == 'df' and not (df_share_column_clim and scale == 'per_column'):
                 vmin = float(np.min(arr)); vmax = float(np.max(arr))
                 if not np.isfinite(vmin): vmin = -1e-30
                 if not np.isfinite(vmax) or vmax <= vmin: vmax = vmin + 1e-30
@@ -631,7 +634,8 @@ def plot_afm_variant_height_strip(variants, row_specs, heights, out_path, *,
 
     scale_note = {
         'per_image': 'clim=per panel (df always)',
-        'per_column': 'Fz clim=shared/column; df=per panel',
+        'per_column': ('clim=shared/column ALL rows (codec validation)' if df_share_column_clim
+                       else 'Fz clim=shared/column; df=per panel'),
         'common': 'clim=common per qty (df still per panel)',
     }.get(scale, scale)
     amp_note = ''
