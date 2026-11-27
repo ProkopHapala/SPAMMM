@@ -16,7 +16,7 @@ Configuration schema (relative paths resolve against the config file):
   "output_dir": "pme_reproduction",
   "temperature_K": null,                   # null => parameters.transport.temperature_K
   "vendor": "nvidia",
-  "map_size": 64,
+  "map_size": null,                        # null => native experiment pixels; use 64 or [64,64] for fast preview
   "cut_size": 96,
   "voltage_size": 64,
   "gmres_workspace_bytes": 268435456,

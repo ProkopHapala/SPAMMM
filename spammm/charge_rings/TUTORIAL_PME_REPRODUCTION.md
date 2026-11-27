@@ -132,7 +132,7 @@ Create `reproduction_config.json` in the bundle:
   "output_dir": "pme_reproduction",
   "temperature_K": null,
   "vendor": "nvidia",
-  "map_size": 64,
+  "map_size": null,
   "cut_size": 96,
   "voltage_size": 64,
   "gmres_workspace_bytes": 268435456,
@@ -148,8 +148,11 @@ Relative paths are resolved relative to the configuration file.
 
 Important knobs:
 
-- `map_size` — simulated xy pixels per dimension. Start with 64; use 128 or
-  192 for final review if the GPU and time permit.
+- `map_size` — simulated xy pixels. Use `null` for final review: every native
+  experimental image pixel is then solved independently. Use `64` or `[64,64]`
+  only as a fast regression preview; the smaller image is never tiled,
+  interpolated, or upsampled. Native-pixel runs scale with image pixel count
+  and can be much slower.
 - `cut_size` — simulated samples along each contact.
 - `voltage_size` — dense gate-voltage samples in simulated cuts.
 - `gmres_workspace_bytes` — hard GPU-workspace bound. The default here is

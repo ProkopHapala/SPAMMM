@@ -55,7 +55,9 @@ Frozen fitted models can be validated without any private fitting repository:
 sites at each tip position, solves the stationary PME8 problem, and
 `example_pme_reproduction.py` writes experiment/simulation xy maps, contact
 cuts, metadata, and optional numerical parity against a reference
-`simulation.npz`. The exact external-bundle schema and run instructions are in
+`simulation.npz`. Final xy review uses `map_size=null`, which evaluates every
+native experimental image pixel independently; smaller explicit grids are only
+fast regression previews. The exact external-bundle schema and run instructions are in
 [`spammm/charge_rings/TUTORIAL_PME_REPRODUCTION.md`](../../spammm/charge_rings/TUTORIAL_PME_REPRODUCTION.md).
 This finite-cluster reproduction is a validation tool, not a fitting stage and
 not a full periodic boundary-condition solver.

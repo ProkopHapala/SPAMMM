@@ -161,6 +161,10 @@ engine and render experiment/simulation xy and contact-cut comparisons:
 python3 -m spammm.charge_rings.example_pme_reproduction reproduction_config.json
 ```
 
+Set `"map_size": null` for final xy review so every native experimental image
+pixel is solved independently; integer or `[nx,ny]` values are only smaller
+independent regression previews.
+
 ```python
 from spammm.charge_rings.io import load_tif_stack, load_txt_stack, load_npz_stack  # your data
 from spammm.charge_rings.fit_seed import fit_all                    # staged seed, or seed manually

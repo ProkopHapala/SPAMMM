@@ -418,6 +418,21 @@ def _synthetic_reproduction_params():
     )
 
 
+def test_pme_native_image_positions_hit_exact_scan_frame_bounds():
+    """Native xy simulation positions must be exact independent image-pixel centers."""
+    from spammm.charge_rings.pme_clusters import ScanFrameImageModel
+    from spammm.quantum.pme_lattice import native_image_positions
+    ppa, height = 6.375, 8.0
+    tips = native_image_positions(ScanFrameImageModel((256, 256), ppa, height), (256, 256)).reshape(256, 256, 3)
+    assert tips[0, 0, 0] == pytest.approx(-20.)
+    assert tips[0, -1, 0] == pytest.approx(20.)
+    assert tips[0, 0, 1] == pytest.approx(20.)
+    assert tips[-1, 0, 1] == pytest.approx(-20.)
+    assert np.all(tips[:, :, 2] == height)
+    step = np.diff(tips[0, :, 0])
+    np.testing.assert_allclose(step, 1/ppa, rtol=0., atol=1e-14)
+
+
 def test_pme_cluster_physical_graph_vector_contact():
     """Finite lattice pool must contain symmetric sparse vector-contact Wij."""
     from spammm.charge_rings.pme_clusters import physical_graph, radial_field, validate_reproduction_params

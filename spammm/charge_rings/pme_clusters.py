@@ -31,6 +31,23 @@ from scipy.special import expit
 KB = 8.617333262e-5  # eV/K
 
 
+class ScanFrameImageModel:
+    """Pixel-to-physical adapter for the scan frame used by reproduction bundles."""
+
+    def __init__(self, shape_img, pixels_per_scan_unit, height):
+        self.H, self.W = (int(x) for x in shape_img)
+        self.ppa = float(pixels_per_scan_unit)
+        self.height = float(height)
+
+    def image_to_physical(self, xy):
+        xy = np.asarray(xy, float)
+        out = np.empty((len(xy), 3), dtype=float)
+        out[:, 0] = (xy[:, 0] - (self.W - 1)/2)/self.ppa
+        out[:, 1] = -(xy[:, 1] - (self.H - 1)/2)/self.ppa
+        out[:, 2] = self.height
+        return out
+
+
 def radial_field(rho, p):
     """Mirror/plate radial gating field used by the fitted analytic model."""
     iso = p['electrostatics']
@@ -284,9 +301,15 @@ def render_comparison(p, data, arrays, out, temperature, overlay=None):
     return [out/'maps.png', out/'maps_bare.png', *written]
 
 
-def simulate_arrays(p, data, temperature=None, vendor='nvidia', map_size=64, cut_size=96, voltage_size=64,
+def simulate_arrays(p, data, temperature=None, vendor='nvidia', map_size=None, cut_size=96, voltage_size=64,
                     solver=None, gmres_workspace_bytes=256 << 20, verbose=True):
-    """Run xy maps and all configured contact cuts; returns arrays and metadata."""
+    """Run xy maps and all configured contact cuts; returns arrays and metadata.
+
+    `map_size=None` evaluates every xy output pixel independently at the native
+    experimental image pixels. An integer or `[nx,ny]` explicitly selects a
+    smaller independent preview grid for fast regression; it is never tiled or
+    interpolated into a larger image.
+    """
     temperature = float(temperature if temperature is not None else p['transport']['temperature_K'])
     scan = ClusterScan(p, temperature, vendor, solver=solver, gmres_workspace_bytes=gmres_workspace_bytes)
     start = time.time()
@@ -296,11 +319,22 @@ def simulate_arrays(p, data, temperature=None, vendor='nvidia', map_size=64, cut
     h = p['electrostatics']['h']
     sample_vs = np.asarray(data['Vs'] if 'Vs' in data else data['volts'], float)
     vg_exp = np.asarray(data['Vg'], float) if 'Vg' in data else p['voltage']['alpha']*(-sample_vs) + p['voltage']['offset']
-    xpx, ypx = np.meshgrid(np.linspace(0, W - 1, map_size), np.linspace(0, H - 1, map_size))
-    tips = np.c_[(xpx.ravel() - (W - 1)/2)/ppa, -(ypx.ravel() - (H - 1)/2)/ppa, np.full(xpx.size, h)]
+    if map_size is None:
+        from spammm.quantum.pme_lattice import native_image_positions
+        nx, ny = W, H
+        tips = native_image_positions(ScanFrameImageModel((H, W), ppa, h), (H, W))
+    else:
+        if np.isscalar(map_size):
+            nx = ny = int(map_size)
+        else:
+            nx, ny = (int(x) for x in map_size)
+        xpx, ypx = np.meshgrid(np.linspace(0, W - 1, nx), np.linspace(0, H - 1, ny))
+        tips = np.c_[(xpx.ravel() - (W - 1)/2)/ppa, -(ypx.ravel() - (H - 1)/2)/ppa, np.full(xpx.size, h)]
+    if nx < 1 or ny < 1:
+        raise ValueError('map_size dimensions must be positive')
     arrays = dict(Vs=sample_vs, Vg=np.linspace(vg_exp[0], vg_exp[-1], int(voltage_size)), maps=[])
     for vs in sample_vs:
-        arrays['maps'].append(scan.derivative(vs, tips).reshape(map_size, map_size))
+        arrays['maps'].append(scan.derivative(vs, tips).reshape(ny, nx))
         if verbose:
             print(f'map {vs:.3f} V', flush=True)
     arrays['maps'] = np.array(arrays['maps'])
@@ -317,7 +351,8 @@ def simulate_arrays(p, data, temperature=None, vendor='nvidia', map_size=64, cut
                 min_probability=min(x['min_probability'] for x in scan.diag),
                 max_normalization_error=max(x['max_normalization_error'] for x in scan.diag),
                 max_omitted_hole_bound=scan.maxhole, max_missing_interaction_bound_eV=scan.maxshift,
-                solver_device=str(scan.s.queue.device.name), map_size=int(map_size), cut_size=int(cut_size), voltage_size=int(voltage_size),
+                solver_device=str(scan.s.queue.device.name), map_size=[int(nx), int(ny)], native_xy_pixels=map_size is None,
+                cut_size=int(cut_size), voltage_size=int(voltage_size),
                 gmres_workspace_bytes=int(gmres_workspace_bytes))
     return arrays, meta
 
@@ -373,7 +408,7 @@ def run_reproduction_config(config_path, plot_only=None, verbose=True):
         meta = json.loads((out/'run_metadata.json').read_text())
     else:
         arrays, meta = simulate_arrays(p, data, temperature=cfg.get('temperature_K'), vendor=cfg.get('vendor', 'nvidia'),
-                                       map_size=int(cfg.get('map_size', 64)), cut_size=int(cfg.get('cut_size', 96)),
+                                       map_size=cfg.get('map_size'), cut_size=int(cfg.get('cut_size', 96)),
                                        voltage_size=int(cfg.get('voltage_size', 64)),
                                        gmres_workspace_bytes=int(cfg.get('gmres_workspace_bytes', 256 << 20)), verbose=verbose)
         meta['parameters_sha256'] = hashlib.sha256(param_path.read_bytes()).hexdigest()
