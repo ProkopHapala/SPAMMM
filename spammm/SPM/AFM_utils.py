@@ -295,7 +295,16 @@ def overlay_afm_geometry(ax, apos=None, bonds=None, cell_lvs=None, cell_origin=(
                             linewidths=float(bond_lw), capstyle='round', zorder=zorder)
         ax.add_collection(lc)
     if show_atoms and apos is not None:
-        ax.plot(apos[:, 0], apos[:, 1], '.', color=atom_color, ms=float(atom_ms), alpha=float(atom_alpha), zorder=zorder + 1)
+        n_colors = len(atom_color) if not isinstance(atom_color, str) and hasattr(atom_color, '__len__') else 0
+        per_atom_colors = False
+        if n_colors == len(apos) and n_colors:
+            per_atom_colors = isinstance(atom_color[0], str) or np.asarray(atom_color).ndim == 2
+        if per_atom_colors:
+            ax.scatter(apos[:, 0], apos[:, 1], c=list(atom_color), s=float(atom_ms)**2, alpha=float(atom_alpha), linewidths=0, zorder=zorder + 1)
+        elif n_colors not in (0, 3, 4):
+            raise ValueError(f'overlay_afm_geometry: per-atom atom_color length {n_colors} != natoms {len(apos)}')
+        else:
+            ax.plot(apos[:, 0], apos[:, 1], '.', color=atom_color, ms=float(atom_ms), alpha=float(atom_alpha), zorder=zorder + 1)
     if show_top_atoms and apos is not None and top_dz is not None:
         overlay_top_atoms(ax, apos, top_dz, ms=top_ms, color=top_color, marker=top_marker, zorder=zorder + 3,
                           cell_lvs=cell_lvs, n_pbc=1 if cell_lvs is not None else 0)
@@ -509,7 +518,8 @@ def plot_afm_variant_height_strip(variants, row_specs, heights, out_path, *,
                                   colorbar=None, figsize_col=None, figsize_row=None,
                                   amp=None, apos=None, show_atoms=False, extent=None,
                                   atom_ms=2.0, atom_alpha=0.55, amp_align=False, amp_z=None,
-                                  long_axis_vertical=True, tight=True, df_share_column_clim=False):
+                                  long_axis_vertical=True, tight=True, df_share_column_clim=False,
+                                  apos_by_key=None, atom_colors_by_key=None):
     """Multi-row × multi-height AFM compare strip (df/Fz/STM/BR-STM × methods).
 
     USER SSOT defaults (do not regress — skill:`afm-plotting`):
@@ -525,6 +535,8 @@ def plot_afm_variant_height_strip(variants, row_specs, heights, out_path, *,
         long_axis_vertical: if True, display so max(nx,ny) is the vertical image axis
         tight: pack panels; figure inches ∝ display pixels so no empty bands inside axes
         colorbar: None → False when scale=='per_image' or tight; else True
+        apos_by_key / atom_colors_by_key: optional per-row atom positions and per-atom colors
+            keyed by variant key (for molecule galleries where rows are different molecules)
         df_share_column_clim: opt-in (codec/compression validation ONLY) — df participates
             in per-column shared clim so amplitude loss stays visible across rows. Forbidden
             for the experiment-style compare strips (USER SSOT: df per-panel there).
@@ -615,16 +627,18 @@ def plot_afm_variant_height_strip(variants, row_specs, heights, out_path, *,
             ax.set_xticks([]); ax.set_yticks([])
             for _sp in ax.spines.values():
                 _sp.set_linewidth(0.3)
-            if show_atoms and apos is not None:
-                ap = np.asarray(apos, dtype=np.float64)
+            apos_row = apos_by_key.get(key) if apos_by_key is not None else apos
+            atom_color = atom_colors_by_key.get(key, '0.1') if atom_colors_by_key is not None else '0.1'
+            if show_atoms and apos_row is not None:
+                ap = np.asarray(apos_row, dtype=np.float64)
                 if rot90_long and ap.ndim == 2 and ap.shape[1] >= 2:
                     ap_disp = ap.copy()
                     ap_disp[:, 0], ap_disp[:, 1] = ap[:, 1], ap[:, 0]
                     overlay_afm_geometry(ax, apos=ap_disp, show_bonds=False, show_cell=False,
-                                         show_atoms=True, atom_ms=atom_ms, atom_alpha=atom_alpha)
+                                         show_atoms=True, atom_ms=atom_ms, atom_alpha=atom_alpha, atom_color=atom_color)
                 else:
-                    overlay_afm_geometry(ax, apos=apos, show_bonds=False, show_cell=False, show_atoms=True,
-                                         atom_ms=atom_ms, atom_alpha=atom_alpha)
+                    overlay_afm_geometry(ax, apos=apos_row, show_bonds=False, show_cell=False, show_atoms=True,
+                                         atom_ms=atom_ms, atom_alpha=atom_alpha, atom_color=atom_color)
             if ir == 0:
                 ax.set_title(f'{heights[ih]:.2f}', fontsize=6, pad=1)
             if ih == 0:
