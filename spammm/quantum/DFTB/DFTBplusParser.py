@@ -665,6 +665,17 @@ def convert_wfc_to_species_list_ang(basis_data, resolution_bohr=0.04):
 SLATER_TAIL_ZETA = {  # 1/Å — calibrated by interpolation to get density slope = a_GPAW
     # Interpolated from two measurement points (ζ=a/1.7 and ζ=a) per element
     'H': 2.42, 'C': 2.78, 'N': 3.00, 'O': 3.25,
+    # HEURISTIC EXTENSION (2026-11-27, NOT reference-calibrated): scaled from the
+    # 3ob free-atom stock-density decay slopes in the 1.2-3.2 Å tail by the median
+    # calib/(slope/2) ratio (~0.67) of the calibrated second-period elements.
+    # Motivation: every element missing here silently fell back to zeta=3.6, which
+    # crushes the diffuse 3rd-period tails — measured on a ring sulfur in a lace
+    # molecule: Fz above S at plane+3.0 A was 13x weaker than above carbon with the
+    # fallback (unphysical; bigger atoms must protrude), and became ~7x STRONGER
+    # than carbon with zeta_S=2.33. TODO: proper SA calibration of F/P/S/Cl/Br/I
+    # against PySCF/GPAW references (thiophene etc.) per doc/DFTB_basis_fit.md —
+    # until then these are estimates, but strictly better than 3.6.
+    'F': 3.12, 'P': 2.34, 'S': 2.33, 'Cl': 2.63, 'Br': 1.55, 'I': 1.60,
 }
 
 def make_slater_tail_species_list(species_list_ang, zeta_override=None, cutoff_extend=6.0):

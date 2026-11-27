@@ -425,7 +425,7 @@ Hamiltonian = DFTB {{
     def run_fields(self, atomPos, atomTypes, basis_hsd, work_dir, grid_spec, origin, step, ngrid,
                    A_pauli, beta_pauli, tip_mode='co', *,
                    projection='prolonged', basis='3ob-3-1', margin=4.0, C6_CO=30.0,
-                   dm_in=None, oracle=True, charge_check=True, nmax_atom=64):
+                   dm_in=None, oracle=True, charge_check=True, nmax_atom=64, max_scc=200):
         """prep → project → potentials only. Mirrors ``run`` minus the scan stage —
         for FDBM→PME/contact encode and dataset field labels.
 
@@ -443,7 +443,7 @@ Hamiltonian = DFTB {{
         variants_needed = ('diff', 'prol') if projection == 'prolonged' else \
                           ('diff', 'stock') if projection == 'stock' else \
                           ('diff', 'stock', 'prol')
-        prep = self.dftb_prep(atomPos, atomTypes, basis_hsd, work_dir)
+        prep = self.dftb_prep(atomPos, atomTypes, basis_hsd, work_dir, max_scc=max_scc)
         _hwm('after dftb_prep')
         bufs = self.project_densities(prep, grid_spec, step, dm=dm_in,
                                       variants=variants_needed, charge_check=charge_check,
