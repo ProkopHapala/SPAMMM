@@ -21,6 +21,7 @@ Layered modules (dependencies point downward only):
     fit_ridgelock joint xy+xV ridge-lock objective (the best-method core)
     fit_iso       exact-isosurface promotion + guide/simulator export
     multibasis    multi-basis conditional-copy + vector-contact fitting
+    pme_clusters  fixed-parameter finite-cluster PME8 reproduction engine
     fit_review / guide_curves / overview   review plotting (no fitting logic)
     multipole_cl  optional OpenCL multipole chord evaluation
 

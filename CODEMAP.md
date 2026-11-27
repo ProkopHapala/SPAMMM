@@ -83,6 +83,8 @@ SPAMMM is a Python + PyOpenCL scientific simulation package for AFM/STM, molecul
 - `multibasis.py` — multi-basis conditional copies, model-free Gaussian xV prefit/joint fit, vector-contact extraction and coupling refinement
 - `fit_review.py` — xy/xV/contact visual validation figures (mandatory review artifacts)
 - `example_vector_contacts.py` — JSON-configured generic vector-contact CLI; experiment data/seeds stay outside the package
+- `pme_clusters.py` / `example_pme_reproduction.py` — fixed-parameter finite-cluster PME8 reproduction and experiment/simulation comparison renderer
+- `TUTORIAL_PME_REPRODUCTION.md` — exact external-bundle schema and run instructions
 - audit/context: `doc/TopicalAudit/ChargeRings_PME.md`
 
 ### spammm/quantum/ — Quantum Mechanics Integration

@@ -1,0 +1,5 @@
+# Symmetric 4-site square cluster (x y z E) — for PME.cl / PauliSolverCL smoke+symmetry
+  5.0000   5.0000  0.0000  -0.1000
+ -5.0000   5.0000  0.0000  -0.1000
+ -5.0000  -5.0000  0.0000  -0.1000
+  5.0000  -5.0000  0.0000  -0.1000

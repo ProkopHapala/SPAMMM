@@ -402,6 +402,60 @@ def test_fit_multibasis_through_recovers_synthetic_xv_model():
     assert res['report']['xV_rms_px'] < 0.2
 
 
+# ------------------------------------------------- PME reproduction schema --
+def _synthetic_reproduction_params():
+    contact = dict(id='01s', i=0, j=1, shift=[0, 0], coupling='w01s')
+    cut = dict(contact, pi=[0., 0.], pj=[5., 0.], direction=[1., 0.], t_min=-2., t_max=7.)
+    return dict(
+        electrostatics=dict(h=8., qzz=5., R=3., zV0=-0.9, zVd=20., mirror=True, plate=True),
+        shape=dict(s=0.1, sy=0.2, dx=0.3, dy=-0.1, ell=1.1, phi=0., V0=0.5),
+        geometry=dict(basis_scan=[[0., 0.], [5., 0.]], cell_scan=[[10., 0.], [0., 12.]], pixels_per_scan_unit=6.),
+        reference_onsite_eV=[-0.10, -0.11], couplings_eV={'w01s': 0.02}, contacts=[contact], cuts=[cut],
+        voltage=dict(alpha=1.3, offset=-0.2),
+        transport=dict(temperature_K=5., finite_difference_halfstep_V=0.004),
+        kernel=dict(cpp=[3., -0.9, 20., 0., 0.3, 0.01, 0., 1., 1.], coefficients=[1., 0., 0., 0., 0., 0., 5., 0., 0., 0.], order=2),
+        solver=dict(active_sites=8, pool_cell_range=[-1, 1], method='gmres', precision='double', max_iter=100, tolerance=1e-8),
+    )
+
+
+def test_pme_cluster_physical_graph_vector_contact():
+    """Finite lattice pool must contain symmetric sparse vector-contact Wij."""
+    from spammm.charge_rings.pme_clusters import physical_graph, radial_field, validate_reproduction_params
+    p = _synthetic_reproduction_params()
+    assert validate_reproduction_params(p) == 2
+    pool, ref, W, nodes = physical_graph(p)
+    assert pool.shape == (18, 3) and ref.shape == (18,) and W.shape == (18, 18)
+    ia = int(np.flatnonzero((nodes == [0, 0, 0]).all(1))[0])
+    ib = int(np.flatnonzero((nodes == [1, 0, 0]).all(1))[0])
+    assert W[ia, ib] == pytest.approx(0.02)
+    assert W[ib, ia] == pytest.approx(0.02)
+    np.testing.assert_allclose(W, W.T, atol=0.)
+    assert np.count_nonzero(W) >= 2
+    assert np.isfinite(radial_field(np.linspace(0., 20., 32), p)).all()
+
+
+def test_pme_cluster_rejects_wrong_active_site_count():
+    from spammm.charge_rings.pme_clusters import validate_reproduction_params
+    p = _synthetic_reproduction_params()
+    p['solver']['active_sites'] = 7
+    with pytest.raises(ValueError, match='active_sites=8'):
+        validate_reproduction_params(p)
+
+
+def test_pme_reproduction_render_writes_generic_review(tmp_path):
+    """Rendering is CPU-only and must not require guide overlays or a GPU."""
+    from spammm.charge_rings.pme_clusters import render_comparison
+    p = _synthetic_reproduction_params()
+    data = dict(images=np.random.default_rng(1).normal(size=(2, 8, 8)), Vs=np.array([-0.6, -0.7]), Vg=np.array([0.6, 0.8]),
+                **{'01s_exp': np.random.default_rng(2).normal(size=(2, 7)), '01s_t': np.linspace(-2., 7., 7)})
+    arrays = dict(Vs=data['Vs'], Vg=np.linspace(0.6, 0.8, 5), maps=np.random.default_rng(3).normal(size=(2, 4, 4)),
+                  **{'01s_D': np.random.default_rng(4).normal(size=(5, 7)), '01s_t': data['01s_t']})
+    files = render_comparison(p, data, arrays, tmp_path, 5.)
+    names = {f.name for f in files}
+    assert {'maps.png', 'maps_bare.png', 'cuts_01s_01s.png'} == names
+    assert all(f.stat().st_size > 1000 for f in files)
+
+
 # ------------------------------------------------------- slow integration --
 @pytest.mark.slow
 def test_synthetic_end_to_end():

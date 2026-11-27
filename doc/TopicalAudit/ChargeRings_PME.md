@@ -50,6 +50,16 @@ or fitted defaults. The multi-basis workflow is documented in
 5. validate visually with `xv_gaussian_figure`, `multibasis_xy_figure`, and
    `contact_fit_figure` before interpreting couplings.
 
+Frozen fitted models can be validated without any private fitting repository:
+`pme_clusters.py` selects the eight electrostatically most relevant lattice
+sites at each tip position, solves the stationary PME8 problem, and
+`example_pme_reproduction.py` writes experiment/simulation xy maps, contact
+cuts, metadata, and optional numerical parity against a reference
+`simulation.npz`. The exact external-bundle schema and run instructions are in
+[`spammm/charge_rings/TUTORIAL_PME_REPRODUCTION.md`](../../spammm/charge_rings/TUTORIAL_PME_REPRODUCTION.md).
+This finite-cluster reproduction is a validation tool, not a fitting stage and
+not a full periodic boundary-condition solver.
+
 Fast synthetic regression tests cover inversion-tie propagation, angstrom/pixel
 locking tolerances, coupling recovery, and the xV-prefit/joint orchestration.
 This validates the public machinery, not any particular experimental result.

@@ -45,7 +45,10 @@ fit constrains one shared parameter set:
 | `arcfit.py`       | typed-arc/control-point fitting helpers (interactive refinement) |
 | `example_synthetic.py` | end-to-end synthetic test: known truth → noisy stack → seed → joint fit → iso promotion → review figure |
 | `example_vector_contacts.py` | JSON-configured vector-contact coupling fit; all geometry/data/seeds are explicit user inputs |
+| `pme_clusters.py`   | fixed-parameter finite-cluster PME8 reproduction engine for experiment/simulation comparison |
+| `example_pme_reproduction.py` | JSON-configured reproduction CLI; writes simulation arrays, metadata, and xy/cut comparison figures |
 | `TUTORIAL_VECTOR_FIT.md` | student workflow for Gaussian xV prefit, joint xy+xV fit, and vector-contact refinement |
+| `TUTORIAL_PME_REPRODUCTION.md` | student workflow for reproducing experiment-vs-PME images from a frozen fitted model |
 
 ## Input schemas
 
@@ -149,7 +152,14 @@ For real data the single-ring workflow is the same, replacing the synthetic
 generation. For a periodic multi-basis lattice and vector-contact interactions,
 follow [TUTORIAL_VECTOR_FIT.md](TUTORIAL_VECTOR_FIT.md); it covers the
 Gaussian-xV prefit, joint xy+xV fit, inversion-tied contact classes, and the
-mandatory review figures.
+mandatory review figures. After a model is accepted,
+[TUTORIAL_PME_REPRODUCTION.md](TUTORIAL_PME_REPRODUCTION.md) shows how to
+evaluate the frozen vector-contact parameters with the finite-cluster PME8
+engine and render experiment/simulation xy and contact-cut comparisons:
+
+```bash
+python3 -m spammm.charge_rings.example_pme_reproduction reproduction_config.json
+```
 
 ```python
 from spammm.charge_rings.io import load_tif_stack, load_txt_stack, load_npz_stack  # your data
