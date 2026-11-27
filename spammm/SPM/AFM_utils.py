@@ -528,6 +528,8 @@ def plot_afm_variant_height_strip(variants, row_specs, heights, out_path, *,
         df_share_column_clim: opt-in (codec/compression validation ONLY) — df participates
             in per-column shared clim so amplitude loss stays visible across rows. Forbidden
             for the experiment-style compare strips (USER SSOT: df per-panel there).
+            True = plain shared percentile clim (e.g. grayscale); 'symmetric' = shared
+            diverging +/-max clim (for bwr difference/artifact panels).
     """
     heights = np.asarray(heights, dtype=np.float64)
     n_h = len(heights)
@@ -587,7 +589,7 @@ def plot_afm_variant_height_strip(variants, row_specs, heights, out_path, *,
                     continue  # df never shares column clim (unless codec-validation opt-in)
                 stack = np.concatenate([
                     np.asarray(variants[k][qty][:, :, ih], dtype=np.float64).ravel() for k in keys])
-                col_clim[qty] = afm_panel_clim(stack, pct=pct, symmetric=_afm_strip_symmetric(qty) or (qty == 'df' and df_share_column_clim))
+                col_clim[qty] = afm_panel_clim(stack, pct=pct, symmetric=_afm_strip_symmetric(qty) or (qty == 'df' and df_share_column_clim == 'symmetric'))
 
         for ir, (qty, key, ylab, cmap) in enumerate(row_specs):
             ax = axes[ir, ih]
