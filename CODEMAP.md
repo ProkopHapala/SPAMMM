@@ -76,6 +76,15 @@ SPAMMM is a Python + PyOpenCL scientific simulation package for AFM/STM, molecul
 - `ManipulationPathOpt.py` — manipulation path optimization
 - `ScanUtils.py` — scan grid utilities
 
+### spammm/charge_rings/ — Charging-ring fitting
+- `README.md` — package index, schemas, purity contract, tests
+- `TUTORIAL_VECTOR_FIT.md` — student workflow for Gaussian xV prefit, joint xy+xV multi-basis fit, and inversion-tied vector-contact couplings
+- `fit_ridgelock.py` / `fit_iso.py` — single-ring joint xy+xV ridge-lock fit and exact-isosurface promotion
+- `multibasis.py` — multi-basis conditional copies, model-free Gaussian xV prefit/joint fit, vector-contact extraction and coupling refinement
+- `fit_review.py` — xy/xV/contact visual validation figures (mandatory review artifacts)
+- `example_vector_contacts.py` — JSON-configured generic vector-contact CLI; experiment data/seeds stay outside the package
+- audit/context: `doc/TopicalAudit/ChargeRings_PME.md`
+
 ### spammm/quantum/ — Quantum Mechanics Integration
 - `DFTB/DFTBcore.py` — DFTB+ core interface
 - `DFTB/DFTBplusParser.py` — DFTB+ output parser
@@ -87,6 +96,7 @@ SPAMMM is a Python + PyOpenCL scientific simulation package for AFM/STM, molecul
 - `hbond_scan.py` — rigid DFTB H-bond proton-transfer scan for ASCII `:` systems (0.1 Å path grid)
 - `pi_bond_order.py` — π bond orders from DFTB density matrix + **band unfolding**: `run_dftbcore_sp` → dense DM+S, `pi_bond_order_matrix` (p⊥ Lowdin), `pi_bond_orders_pbc` (periodic BO via `oversqr.dat`/`eigenvec.bin` + ICELL phases), `subcell_group_indices` + `unfold_T_weights` (supercell→primitive unfolding via subcell-translation spectral projectors in the true S(k) metric — canonical; `unfold_spectral_weights_DEPRECATED` = old Euclidean formula, wrong for S≠I), `plot_bond_scalar_map` (bond colormaps); drivers `tests/topology/testplot_bond_order.py` → `debug/test_bond_order/`, `tests/quantum/testplot_unfold.py` → `debug/unfold/` (`doc/TopicalAudit/BandUnfolding_Ribbons.md`)
 - `pySCF_utils.py` — pySCF integration utilities
+- `pme_lattice.py` — rectangular-lattice charging-ring PME models: multipole `LatticePME`, smooth local-tip `LocalTipPME`, periodic/open tip boundary, PME4/PME8 stationary solver glue; audit `doc/TopicalAudit/ChargeRings_PME.md`
 
 ### spammm/GUI/ — Graphical User Interface (VisPy)
 - `SPAMMM_GUI.py` — main GUI application

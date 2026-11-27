@@ -306,7 +306,7 @@ L0: `tests/SPM/test_afm_contact_surface.py`. L2: `tests/testplot_contact_surface
 ### 4d. Charge rings (Pauli Master Equation)
 - Many-body site occupations → STM \(I\), \(dI/dV\) (xy rings, xV diamonds, NDR)
 - **Kernel:** `kernels/PME.cl` (4 sites / 16 states)
-- **Python:** `spammm/quantum/PauliSolverCL.py`, `pauli_scan.py`
+- **Python:** `spammm/quantum/PauliSolverCL.py`, `pauli_scan.py`; fitting package `spammm/charge_rings/` (system-agnostic ridge-lock/vector-contact machinery)
 - **Data:** `data/charge_rings/` (Ruslan_*, fig3_trimer.json)
 - **Demos:** `tests/quantum/testplot_charge_rings_{ruslan,trimer}.py` → `debug/testplot_charge_rings_*/`
 - **L0:** `tests/quantum/test_pme_trimer.py` — symmetric trimer mirror + NDR

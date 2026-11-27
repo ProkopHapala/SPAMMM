@@ -19,6 +19,7 @@ Many-body **charge-state STM** of molecular sites (quantum dots): tip multipole 
 | OpenCL | `kernels/PME8.cl` | **active** | 8-site / 256-state; sparse iterative Euler solver; 256 threads/wg; ~13 KB local mem |
 | Python | `spammm/quantum/PauliSolverCL.py` | **active** | FireCore `pauli_ocl.py` on SPAMMM `OpenCLBase` |
 | Python | `spammm/quantum/PauliSolverCL8.py` | **active** | 8-site wrapper for PME8.cl; same API as PauliSolverCL |
+| Python | `spammm/quantum/pme_lattice.py` | **active** | LatticePME multipole path plus LocalTipPME smooth local elliptic/mirror-plate tip field; explicit periodic/open tip boundary; optional double-precision internal PME4 elimination |
 | Python | `spammm/quantum/pauli_scan.py` | **active** | Slim xy/xV API; 2→4 embed; Wij; Ruslan + fig3 trimer params |
 | Data | `data/charge_rings/` | **active** | `Ruslan_{long,short,kite}.txt`, `square_tetramer.txt`, `fig3_trimer.json` |
 | Test L0 | `tests/quantum/test_pme_pauli.py` | **active** | Square mirror symmetry on RTX 3090 |
@@ -33,6 +34,28 @@ Many-body **charge-state STM** of molecular sites (quantum dots): tip multipole 
 | C++ | ppafm `cpp/pauli.hpp` | reference (external) | CPU/OpenMP; not primary SPAMMM path |
 | Python | ppafm `tests/ChargeRings/pauli_scan.py` | reference (external) | Full scan+GUI engine (~3k LOC) |
 
+## Charging-ring fitting infrastructure
+
+`spammm/charge_rings/` is the system-agnostic fitting package. It is separate
+from the PME simulator: fitting needs only CPU NumPy/SciPy and explicit user
+inputs; the package must not contain experiment-specific data, private paths,
+or fitted defaults. The multi-basis workflow is documented in
+[`spammm/charge_rings/TUTORIAL_VECTOR_FIT.md`](../../spammm/charge_rings/TUTORIAL_VECTOR_FIT.md):
+
+1. construct nearest-neighbour xV bands (`xv_cut_specs`);
+2. extract model-free Gaussian ridge centres (`prepare_gauss`);
+3. run `fit_multibasis_through` = xV-only prefit + joint xy+xV ridge locking;
+4. split pair couplings into inversion-tied short/long vector contacts with
+   `fit_vector_contacts` or the JSON runner `example_vector_contacts.py`;
+5. validate visually with `xv_gaussian_figure`, `multibasis_xy_figure`, and
+   `contact_fit_figure` before interpreting couplings.
+
+Fast synthetic regression tests cover inversion-tie propagation, angstrom/pixel
+locking tolerances, coupling recovery, and the xV-prefit/joint orchestration.
+This validates the public machinery, not any particular experimental result.
+High-bias rosette/manual refinement and experiment-specific preprocessing are
+still external project glue, not hidden package defaults.
+
 ## Parity Status
 
 | Pair | Result | Artifacts |
@@ -43,6 +66,7 @@ Many-body **charge-state STM** of molecular sites (quantum dots): tip multipole 
 | fig3 trimer NDR | reproduced from `fig3_data` / `params.json` | `debug/testplot_charge_rings_trimer/` |
 | PME.cl vs Hubbard dense (FireCore) | max\|dI\| ~ 1e-12 (external) | FireCore `test_pme_parity_*` — not re-run in SPAMMM yet |
 | PME8 vs PME4 (4-site square, 4 spectators) | max\|dI\| = 4.14e-08 | `tests/quantum/test_pme8_smoke.py` — see [`MoleculeExtraction_PME8_2026-08-18.md`](../Reports/MoleculeExtraction_PME8_2026-08-18.md) |
+| LocalTipPME periodic/open boundary | periodic translation invariant; open finite plaquette not | `tests/quantum/test_pme_lattice.py::test_local_tip_pme4_open_periodic_boundary` |
 
 ## Design notes
 
@@ -107,3 +131,14 @@ experimental image (band-pass ridge scores) and long/short/diagonal x–V cuts
 `results/temirov_gui_presets/`; parity vs saved candidate maps is exact
 (`scripts/check_lattice_gui_parity.py`, rel diff 0 at 289 subsampled points).
 Tests: `tests/quantum/test_pme_lattice.py`, `tests/GUI/test_charge_rings_lattice.py`.
+
+`LocalTipPME` in the same module is the production smooth local elliptic /
+mirror-plate tip-field variant used by the charging-ring fits. It bypasses the
+multipole tip kernel, calculates site energy shifts and exponential/angular
+tunnelling in its own OpenCL `local_tip` kernel, then calls the unchanged
+public PME4/PME8 stationary solver kernels. `tip_boundary='periodic'` applies
+nearest-image wrapping inside the occupation supercell; `'open'` disables that
+wrapping for finite-plaquette controls. `direct_precision='double'` rebuilds
+only the internal PME4 elimination in double precision while preserving the
+public float32 buffer layout. This is solver infrastructure, not an
+experiment-specific fit driver.
