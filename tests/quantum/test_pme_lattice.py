@@ -132,6 +132,42 @@ def test_translation_invariance_pme4(tmp_path):
         np.testing.assert_allclose(I1, I0, rtol=1e-5, atol=1e-13, err_msg=f'shift {shift}')
 
 
+def _local_tip_params(tmp_path, tip_boundary):
+    p = _params(tmp_path, supercell=[2, 2], solver='pme4', tip_boundary=tip_boundary, Temp=0.03,
+                E_ref=-0.15, W_a_meV=15.0, W_b_meV=5.0, W_ab_meV=-8.0)
+    p.update(lever_arm=0.1, r0=1.0, r1=5.0, r2=-2.0, r3=1.0, r4=0.0,
+             cx0=0.0, cx1=0.0, cx2=0.0, cy0=0.0, cy1=0.0, cy2=0.0,
+             ellipse_e=0.0, ellipse_b=0.0, hop_p_image_x=0.0, hop_p_image_y=0.0,
+             radial_mode='mirror_plate', es_height_A=12.0, es_Qzz_A2=5.0, es_plate_A=30.0,
+             es_scale=4.0, direct_precision='double')
+    return p
+
+
+def test_local_tip_pme4_open_periodic_boundary(tmp_path):
+    """Periodic local-tip PME4 is invariant under occupation-cell translation;
+    the open-boundary finite plaquette is not."""
+    from spammm.quantum.pme_lattice import LocalTipPME
+    per = LocalTipPME(_local_tip_params(tmp_path, 'periodic'))
+    opn = LocalTipPME(_local_tip_params(tmp_path, 'open'))
+    xy = np.array([[1.0, 1.0], [2.0, -1.0]])
+    shift = np.array([2.0 * _GEO['cell_A'][0][0], 0.0])
+    ip = per.current(2.0, xy)[0]; ips = per.current(2.0, xy + shift)[0]
+    io = opn.current(2.0, xy)[0]; ios = opn.current(2.0, xy + shift)[0]
+    np.testing.assert_allclose(ip, ips, rtol=1e-6, atol=1e-12)
+    assert np.max(np.abs(io - ios)) > 100.0 * np.max(np.abs(ip - ips)) + 1e-15
+
+
+def test_local_tip_pme8_non_gmres_has_no_krylov_workspace(tmp_path):
+    """Euler/Jacobi/BiCGSTAB must not allocate the large GMRES basis workspace."""
+    from spammm.quantum.pme_lattice import LocalTipPME
+    p = _local_tip_params(tmp_path, 'periodic')
+    p.update(supercell=[2, 4], solver='pme8', stationary_method='euler', stationary_precision='single')
+    m = LocalTipPME(p)
+    I = m.current(2.0, np.array([[1.0, 1.0], [2.0, -1.0]]))[0]
+    assert np.isfinite(I).all()
+    assert next(iter(m.buffers.values()))['ws'] is None
+
+
 def test_scan_map_and_cuts_smoke(model):
     r = model.scan_map(1.7, 9, 64, 64)
     assert r['dIdV'].shape == (9, 9) and np.isfinite(r['dIdV']).all()

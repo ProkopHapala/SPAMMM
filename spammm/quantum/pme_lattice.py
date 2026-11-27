@@ -28,6 +28,11 @@ Conventions (identical to the reference implementation):
   the SAME coefficients (eval(d_mirror) is subtracted, kernel convention).
 - Current solver: PauliSolverCL8, NVIDIA required, GMRES/double stationary
   solve, apply_validity_cut=False. dI/dV = (I(V+dV)-I(V-dV))/(2 dV).
+- LocalTipPME is the fitted smooth local elliptic/mirror-plate tip-field
+  variant. It feeds field/tunnelling arrays directly into the same public
+  PME4/PME8 stationary kernels and supports tip_boundary='periodic' or 'open'
+  (nearest-image wrapping enabled/disabled). direct_precision='double'
+  promotes the internal PME4 elimination without changing public buffers.
 """
 import hashlib
 import json
@@ -435,6 +440,163 @@ class LatticePME:
     def cut_correlations(self, sim_dIdV, exp):
         """Branch-signal correlation per family -> [3] floats."""
         return [float(np.sum(branch_signal(s) * branch_signal(e))) for s, e in zip(sim_dIdV, exp)]
+
+
+def native_image_positions(model, shape_img):
+    """Physical tip positions at exact integer pixel centers of an image.
+
+    This is the canonical scan grid for simulated xy images: every output
+    pixel is an independent solver evaluation, never a tiled/interpolated
+    repeat-cell image.
+    """
+    H, W = shape_img
+    xpx, ypx = np.meshgrid(np.arange(W, dtype=np.float64), np.arange(H, dtype=np.float64))
+    return model.image_to_physical(np.column_stack([xpx.ravel(), ypx.ravel()]))
+
+
+class LocalTipPME(LatticePME):
+    """Lattice PME with the smooth local elliptic/mirror-plate tip field.
+
+    Unlike the plain multipole LatticePME path, this class evaluates site
+    electrostatic shifts and distance-dependent tunnelling amplitudes in the
+    OpenCL ``local_tip`` kernel, then feeds those arrays directly into the
+    public PME4/PME8 stationary solvers. ``tip_boundary='periodic'`` applies
+    nearest-image wrapping inside the occupation supercell; ``'open'`` removes
+    that wrapping for both the tip field and tunnelling.  The optional
+    ``direct_precision='double'`` mode rebuilds the internal elimination of
+    the 4-site direct solver in double precision while keeping public buffers
+    float32, matching the reference implementation used for charging-ring
+    fitting.
+    """
+
+    field_source = r'''
+    __kernel void local_tip(int n, int ns, __global const float2* xy,
+        __global const float* volts, __global const float4* sites,
+        __global const float* p, __global float* E, __global float* T) {
+        int k=get_global_id(0); if(k>=n)return;
+        float t=volts[k]-1.7f;
+        float r2=1000.f*(p[10]+t*(p[11]+t*(p[12]+t*(p[13]+t*p[14]))));
+        float cx=p[15]+t*(p[16]+t*p[17]), cy=p[18]+t*(p[19]+t*p[20]);
+        for(int i=0;i<ns;i++){
+            float2 d=xy[k]-sites[i].xy;
+            if(p[32]>0.5f){d.x-=rint(d.x/p[4])*p[4];d.y-=rint(d.y/p[5])*p[5];}
+            float x=(d.x*p[6]+d.y*p[8])*p[2]-cx;
+            float y=(d.x*p[7]+d.y*p[9])*p[2]-cy;
+            float u=exp(p[21])*x, v=p[22]*x+exp(-p[21])*y;
+            float field=p[3]*(r2-u*u-v*v);
+            if(p[25]>0.5f){
+                float ss=(u*u+v*v)/(p[2]*p[2]);
+                float h=p[26], hm=h-2.f*p[29], q=p[27];
+                float a=ss+h*h, b=ss+hm*hm;
+                float f=p[30]*(rsqrt(a)+q*h*h*pow(a,-2.5f)
+                                   -rsqrt(b)-q*hm*hm*pow(b,-2.5f))
+                        -p[29]/(h+p[28]-p[29]);
+                field=volts[k]*f*p[31];
+            }
+            E[ns*k+i]=sites[i].w+field;
+            float rr=sqrt(dot(d,d)+p[0]*p[0]);
+            float angular=1.f+(p[23]*(d.x*p[6]+d.y*p[8])
+                              +p[24]*(d.x*p[7]+d.y*p[9]))/rr;
+            T[ns*k+i]=angular*exp(-p[1]*rr);
+        }
+    }
+    '''
+
+    def __init__(self, params):
+        boundary = params.get('tip_boundary', 'periodic')
+        if boundary not in ('periodic', 'open'):
+            raise ValueError(f"tip_boundary must be 'periodic' or 'open', got {boundary!r}")
+        super().__init__(params)
+        import pyopencl as cl
+        self.field_kernel = cl.Kernel(cl.Program(self.solver.ctx, self.field_source).build(), 'local_tip')
+        self.direct_source = None
+        if params.get('direct_precision') == 'double':
+            # Same 16-state direct GPU algorithm and float32 public buffers;
+            # promote only internal energies, rates, matrix and elimination.
+            import re
+            kpath = Path(__file__).resolve().parents[2] / 'kernels' / 'PME.cl'
+            source = kpath.read_text()
+            kernel = source[source.index('__kernel void solve_pme('):]
+            boundary_pos = kernel.index(') {') + 3
+            body = re.sub(r'\bfloat\b', 'double', kernel[boundary_pos:]).replace('fermi(', 'fermi64(')
+            self.direct_source = '''#pragma OPENCL EXTENSION cl_khr_fp64 : enable
+#define N_STATES 16
+#define N_SITES 4
+#define PI 3.14159265358979323846
+inline double fermi64(double E,double mu,double T){return 1.0/(1.0+exp((E-mu)/T));}
+''' + kernel[:boundary_pos] + body
+            self.direct_program = cl.Program(self.solver.ctx, self.direct_source).build()
+            self.solver.krn_solve_pme = cl.Kernel(self.direct_program, 'solve_pme')
+        self.buffers = {}
+
+    def _cfg32(self):
+        p = self.params
+        return np.array([p['z_charge'], p['decay'], self.scale, p['lever_arm'] / (1000 * p['r1']), self.supercell[0, 0], self.supercell[1, 1],
+                         *self.T.ravel(), *[p['r' + str(k)] for k in range(5)], *[p['cx' + str(k)] for k in range(3)],
+                         *[p['cy' + str(k)] for k in range(3)], p['ellipse_e'], p['ellipse_b'],
+                         p.get('hop_p_image_x', 0.), p.get('hop_p_image_y', 0.),
+                         float(p.get('radial_mode') == 'mirror_plate'), p.get('es_height_A', 17.), p.get('es_Qzz_A2', 10.),
+                         p.get('es_plate_A', 20.), p.get('zV0', -.9), p.get('Rtip', 3.), p.get('es_scale', 1.),
+                         float(p.get('tip_boundary', 'periodic') != 'open')], np.float32)
+
+    def current(self, bias, xy):
+        """Stationary current at arbitrary physical xy positions.
+
+        Every position is evaluated independently; no periodic image tiling or
+        interpolation is performed here. Returns the same one-element tuple
+        convention as LatticePME.current.
+        """
+        import pyopencl.array as ca
+        p = self.params; s = self.solver
+        xy = np.asarray(xy, float).reshape(-1, 2); n = len(xy)
+        ns = len(self.sites)
+        if n > 500000:
+            raise MemoryError('Local PME launch exceeds bounded 500000 pixels; split scan explicitly')
+        v = np.ascontiguousarray(np.broadcast_to(np.asarray(bias), n), dtype=np.float32)
+        cfg = self._cfg32()
+        gamma = np.float32((p['GammaT'] / np.pi) ** 2)
+        if ns > 4:
+            chunk = int(s.gmres_chunk_pixels) if s.stationary_method == 'gmres' else n
+            mid = {'euler': 0, 'jacobi': 1, 'bicgstab': 2, 'gmres': 3}[s.stationary_method]
+            I = np.empty(n)
+            for st in range(0, n, chunk):
+                sl = slice(st, min(st + chunk, n)); nc = sl.stop - sl.start
+                b = self.buffers.get(('c', nc))
+                if b is None:
+                    alloc = lambda shape: ca.empty(s.queue, shape, np.float32)
+                    ws = None
+                    if s.stationary_method == 'gmres':
+                        dtype = np.float64 if s.stationary_precision == 'double' else np.float32
+                        ws = ca.empty(s.queue, (nc * 129 * (256 + 128),), dtype)
+                    b = dict(xy=alloc((nc, 2)), v=alloc(nc), sites=alloc((ns, 4)), cfg=alloc(len(cfg)), E=alloc((nc, ns)), T=alloc((nc, ns)), I=alloc(nc),
+                             W=alloc((ns, ns)), leads=alloc(4), H=ca.zeros(s.queue, (ns, ns), np.float32), ws=ws)
+                    self.buffers[('c', nc)] = b
+                for name, value in [('xy', xy[sl]), ('v', v[sl]), ('sites', self.sites), ('cfg', cfg), ('W', self.W), ('leads', s.lead_params)]:
+                    b[name].set(np.ascontiguousarray(value, dtype=np.float32))
+                self.field_kernel(s.queue, (nc,), None, np.int32(nc), np.int32(ns), b['xy'].data, b['v'].data, b['sites'].data, b['cfg'].data, b['E'].data, b['T'].data)
+                s.krn_solve_pme8(s.queue, (nc * s.nStates,), (s.nStates,), np.int32(nc), np.int32(ns), np.int32(s.nStates), b['E'].data, b['T'].data, b['v'].data,
+                                 b['leads'].data, b['H'].data, b['W'].data, np.float32(0), gamma, gamma, b['I'].data, None, None,
+                                 np.int32(s.max_iter), np.float32(s.tol), np.int32(mid), b['ws'].data if b['ws'] is not None else None)
+                I[sl] = b['I'].get()
+        else:
+            b = self.buffers.get(n)
+            if b is None:
+                if len(self.buffers) >= 2:
+                    self.buffers.clear()
+                alloc = lambda shape: ca.empty(s.queue, shape, np.float32)
+                b = dict(xy=alloc((n, 2)), v=alloc(n), sites=alloc((ns, 4)), cfg=alloc(len(cfg)), E=alloc((n, ns)), T=alloc((n, ns)), I=alloc(n),
+                         W=alloc((ns, ns)), leads=alloc(4), H=ca.zeros(s.queue, (ns, ns), np.float32))
+                self.buffers[n] = b
+            for name, value in [('xy', xy), ('v', v), ('sites', self.sites), ('cfg', cfg), ('W', self.W), ('leads', s.lead_params)]:
+                b[name].set(np.ascontiguousarray(value, dtype=np.float32))
+            self.field_kernel(s.queue, (n,), None, np.int32(n), np.int32(ns), b['xy'].data, b['v'].data, b['sites'].data, b['cfg'].data, b['E'].data, b['T'].data)
+            s.krn_solve_pme(s.queue, (16 * n,), (16,), np.int32(n), np.int32(ns), np.int32(16), b['E'].data, b['T'].data, b['v'].data,
+                            b['leads'].data, b['H'].data, b['W'].data, np.float32(0), gamma, gamma, s.state_order_dev.data, b['I'].data, None, None, None, None)
+            I = b['I'].get()
+        I = I.astype(float)
+        if not np.isfinite(I).all():
+            raise FloatingPointError('Nonfinite stationary local-potential PME current')
+        return (I,)
 
 
 # ============================================================================
