@@ -139,6 +139,7 @@ SPAMMM is a Python + PyOpenCL scientific simulation package for AFM/STM, molecul
 - `AtomicSystem.py` — atomic system container (dense arrays: `apos`, `enames`, `bonds`)
 - `atomicUtils.py` — atomic utility functions (file I/O, MOL/MOL2/XYZ, bond detection)
 - `elements.py` — periodic table data
+- `molrender.py` — publication-quality ball-and-stick rendering through external headless engines: `render_molecule()` one-call API (any XYZ/arrays, any azim/elev camera, auto ortho fit); backends `blender` (Cycles GI + shadow-catcher white studio, GPU OPTIX, final quality), `baku` (agent daemon, Psychoscript), `sculta` (fast raster preview); generated `.py/.js/.sculta` sources kept beside the PNG; demo `tests/testplot_molrender.py`, L0 `tests/test_molrender.py`
 - `plotUtils.py` — plotting utilities
 - `config_utils.py` — configuration file handling
 - `globals.py` — global constants

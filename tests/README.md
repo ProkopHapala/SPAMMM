@@ -44,6 +44,8 @@ pytest tests/topology/test_editing_ops.py --develop -s  # new feature debug
 | `testplot_assembly.py` | Hexagonal SAM assembly search, clash/strain maps, XYZ export |
 | `testplot_pairff_energy_mc.py` | PairFF+FAF rigid-body greedy MC assembly (8 mols, multi-species, charge colors, GIF trajectory) |
 | `testplot_contact_surface.py` | GPU contact surface vs brute Morse (separable + PIC) |
+| `test_molrender.py` | molrender L0: spec topology, bond-order heuristic, camera fit, backend script generation; slow-marked blender/sculta render smokes |
+| `testplot_molrender.py` | Ball-and-stick rendering demo — any molecule, any azim/elev, blender/sculta/baku backends → `debug/testplot_molrender/` |
 | `topology/testplot_ribbon.py` | Thin driver over `spammm/topology/ribbon_pbc.py`: PBC zigzag GNRs, N-terminated edges (`--widths --ncells --passivation --dftb`); `--two` = two-ribbon N···H-N junction cell (`--bottom N --top NH --dda --state`); `--scan-ly` = d_DA lattice-y scan (3-pt parabola + p↔d parity, `--relax` for ionic relax) → `debug/ribbon/` |
 | `topology/testplot_bond_order.py` | π bond-order maps from DFTBcore DM over corner-scan states → `debug/test_bond_order/` |
 | `topology/testplot_muH.py` | Per-site H chemical potentials via DFTB3/3ob: monomer μ1/μ2/J/μ2H + dimer calibration + closed-shell 2H matrix → `debug/muH/`; results reusable via `debug/muH/results.json` (see `doc/ERC_private/muH_monomers.md`) |

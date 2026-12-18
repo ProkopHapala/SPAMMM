@@ -5,6 +5,7 @@ Core Python package for SPAMMM — Scanning Probe Accelerated Modeling of Micros
 - **AtomicSystem.py** — Array-based molecular representation for force field evaluation (flat NumPy arrays: positions, types, bonds)
 - **atomicUtils.py** — Molecular I/O (XYZ, MOL, MOL2), bond finding, geometry utilities
 - **elements.py** — Periodic table data (Z, mass, radii, colors, electronegativity) for all 118 elements
+- **molrender.py** — Publication-quality ball-and-stick molecule rendering via external headless engines. `render_molecule(xyz, out, backend, azim, elev, ...)` — one call renders any molecule from any camera angle as glossy plastic balls-and-sticks on seamless white with soft GI shadows. Backends: `blender` (Cycles path tracing + shadow catcher, GPU OPTIX, final quality), `sculta` (~50 ms raster preview for geometry/camera checks), `baku` (agent daemon, CPU Cycles here). Bonds auto-inferred (`atomicUtils.findBondsNP`), element colors/radii from `elements.py`. Generated backend scripts stay beside the output PNG for reproducibility. Example: `python3 tests/testplot_molrender.py --xyz data/xyz/uracil.xyz --angles 0:30,120:30,240:30`
 - **globals.py** — Centralized debug/verbosity controls, dependency-free
 - **config_utils.py** — JSON config loading, path resolution for DFTB basis sets and SK parameters
 - **plotUtils.py** — Pure-matplotlib 1D/2D plotting; `overlay_atoms` defaults to small `'.'` markers
